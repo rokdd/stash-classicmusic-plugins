@@ -12,6 +12,9 @@ the audio, the composers and the tags; Stash installs it with this plugin.
   open (Create Marker, editing one) the tab is Stash's; afterwards the
   editor loads the chapters again.
 - **Scrape markers… → Chapter editor** — the same as a dialog.
+- **Turn the chapter editor off** (Settings → Plugins) removes it from the UI:
+  the Markers tab is Stash's own, the menu entry is gone and plays are no
+  longer counted. Off by default; read again with every scene.
 
 ## What it does
 

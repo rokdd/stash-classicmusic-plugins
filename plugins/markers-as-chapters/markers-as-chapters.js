@@ -299,7 +299,7 @@
 
     // 4. Tools
     items.push(header("Tools"));
-    if (window.MarkerEditorForChapters) {
+    if (window.MarkerEditorForChapters && !window.MarkerEditorForChapters.disabled) {
       items.push(item("Chapter editor — all sources in one table…", () => window.MarkerEditorForChapters.open()));
     }
     items.push(item("Copy the scene's markers as text…", () => copySceneMarkers()));
