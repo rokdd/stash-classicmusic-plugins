@@ -414,6 +414,7 @@
     // Setting "Show Stash's own marker list" (off = the chapter editor). Read
     // again on every scene, so a change in Settings shows up on the next one.
     let showStashList = false;
+    let editorOff = false; // setting "Turn the chapter editor off": Stash's own tab, no menu entry, no play counting
     let settingsFor = null;
     function loadSettings() {
       const scene = sceneId();
@@ -423,13 +424,14 @@
         .then((data) => {
           const mine = ((data.configuration || {}).plugins || {})[OWN_ID] || {};
           const now = mine.showStashMarkerList === true;
-          if (now !== showStashList) { showStashList = now; applyView(); }
+          const off = mine.disableChapterEditor === true;
+          if (now !== showStashList || off !== editorOff) { showStashList = now; editorOff = off; applyView(); }
         })
         .catch(() => { /* keep what it was */ });
     }
 
     function markersView() {
-      return showStashList ? "stash" : "chapters";
+      return showStashList || editorOff ? "stash" : "chapters";
     }
 
     function applyView() {
@@ -529,6 +531,7 @@
 
     setInterval(() => { try { trackPlay(); } catch (e) { /* never into Stash's page */ } }, 2000);
     function trackPlay() {
+      if (editorOff) return;
       const id = sceneId();
       if (id !== tracker.scene) {
         flushPlays();
@@ -574,7 +577,8 @@
       setTimeout(() => { pending = false; if (sceneId()) applyView(); }, 200);
     }).observe(document.body, { childList: true, subtree: true });
 
-    window.MarkerEditorForChapters = { open: () => chapterEditor() };
+    window.MarkerEditorForChapters = { open: () => chapterEditor(), get disabled() { return editorOff; } };
+    loadSettings(); // the setting is known before the first menu or tab
   }
 
   // Markers as Chapters' script may come after this one: wait for it

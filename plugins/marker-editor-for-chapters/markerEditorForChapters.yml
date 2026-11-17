@@ -1,7 +1,7 @@
 name: Marker Editor for Chapters
 # requires: markersAsChapters
 description: "The scene's chapters (markers) in one table — in the Markers tab or as a dialog: add from every source (file chapters, CUE / JSON, ARTE, subtitles, text in the picture, pasted text …), combine duplicates, clean the titles and find the composers, extend to the next pause, move starts onto the pauses, see how often each chapter was played, and save it all at once. Uses Markers as Chapters (installed with it)."
-version: 0.0.5
+version: 0.0.6
 url: https://github.com/rokdd/stash-classicmusic-plugins/tree/main/plugins/marker-editor-for-chapters
 ui:
   requires:
@@ -12,4 +12,8 @@ settings:
   showStashMarkerList:
     displayName: Show Stash's own marker list
     description: "Off (the default): the scene's Markers tab shows the chapter table in place of Stash's marker list. On: the tab is Stash's own list (Create Marker, Scrape markers… and Chapter editor still work)."
+    type: BOOLEAN
+  disableChapterEditor:
+    displayName: Turn the chapter editor off
+    description: "On: the chapter editor is gone from the UI — the Markers tab is Stash's own, the \"Chapter editor\" entry leaves the Markers as Chapters menu and plays are no longer counted. Off (the default): the editor works as described."
     type: BOOLEAN
