@@ -1,6 +1,6 @@
 name: Marker Improvements
 description: "Shows every one of a scene marker's tags that has an image, mounted directly inside Stash's own colored marker indicator on the video's seek bar, so it shows and hides right along with that indicator. Click an icon to jump to that marker."
-version: 0.0.48
+version: 0.0.49
 url: https://github.com/rokdd/stash-classicmusic-plugins/tree/main/plugins/marker-improvements-plugin
 ui:
   javascript:
@@ -34,15 +34,15 @@ settings:
     displayName: Click on a marker opens the edit marker dialog
     description: "Clicking a marker's icon, or its colored range on the seek bar, jumps to it and opens Stash's edit marker dialog. Switch off to only jump to the marker."
     type: BOOLEAN
-  disableParallelCombine:
-    displayName: Don't combine parallel-act tags into the position icon
-    description: "Off (default): when a marker has a position pictogram plus parallel-act tags (+blowjob, +handjob, +rimming, +pussy-licking, +facesitting-him, +facesitting-her), draws them onto the position icon live on a canvas. On: leaves the position icon untouched."
+  disableIconCombine:
+    displayName: Don't combine modifier overlays into the primary tag icon
+    description: "Off (default): when an overlay renderer is registered via window.MarkerImprovements.registerOverlay, matching secondary tags (e.g. Soloist, Accompaniment) are composited onto the primary tag icon live on a canvas. On: leaves the primary tag icon untouched."
     type: BOOLEAN
-  hideCombinedParallelIcons:
-    displayName: Hide separate parallel-act icons when combined
-    description: "Off (default): shows both the combined position icon and the separate +tag icon(s) in the seek-bar bubble and marker list. On: hides the separate +tag icons when they are already drawn onto the position icon."
+  hideCombinedModifiers:
+    displayName: Hide separate modifier icons when combined
+    description: "Off (default): shows both the combined primary icon and the separate modifier tag icon(s) in the seek-bar bubble and marker list. On: hides separate modifier icons when they are already drawn onto the primary icon."
     type: BOOLEAN
-  quickParallelTags:
-    displayName: Parallel & modifier quick-picker tags (marker form)
-    description: "Tag or parent-tag names (comma-separated) shown as one-click icon toggles below Primary Tag in the Create / Edit Marker form, with a live combined icon preview. Empty: parallel-acts, POV. A single - switches the bar off."
+  quickModifierTags:
+    displayName: Quick modifier tags (marker form)
+    description: "Tag or parent-tag names (comma-separated, e.g. Accompaniment, Encore) shown as one-click icon toggles below Primary Tag in the Create / Edit Marker form, and offered when opening an already-filled Primary Tag. Empty: off."
     type: STRING

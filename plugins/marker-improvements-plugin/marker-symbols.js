@@ -225,11 +225,11 @@
   let markerTagsNotUnder = [];
   // The "Also show Stash's own marker list" setting.
   let showStashMarkerList = false;
-  // Parallel-act live <canvas> combiner settings.
-  let combineParallelIcons = true;
-  let hideCombinedParallelIcons = false;
-  // Quick-toggle bar in Stash's Create/Edit Marker form ("parallel-acts, POV" by default).
-  let quickParallelTagsRaw = "";
+  // Icon overlay combiner and marker-form quick-modifier settings.
+  let combineModifierIcons = true;
+  let hideCombinedModifiers = false;
+  // Comma-separated tag or parent-tag names (e.g. "Accompaniment, Encore"). Empty: off.
+  let quickModifierTagsRaw = "";
   // With the "Custom styles also match parent tags" setting on: tag id →
   // lowercased names of every tag above it in the hierarchy (parents,
   // their parents, …). Empty with the setting off.
@@ -290,390 +290,77 @@
     return result;
   }
 
-  // -- live <canvas> parallel-act combiner ------------------------------------
-  // When a marker has a stick-figure position tag plus one or more parallel-act
-  // tags (+blowjob, +handjob, +rimming, +pussy-licking, +facesitting-him,
-  // +facesitting-her), detects the solid pink (her) or grey (him) head circle
-  // on a 128×128 offscreen canvas, draws the matching parallel addition on the
-  // open side with a small outward `+` behind it, and caches the data URL.
+  // -- generic icon overlay extension API -------------------------------------
+  // Companion plugins can register custom <canvas> overlay renderers via:
+  //   window.MarkerImprovements.registerOverlay(tagNames, renderFn)
+  // where `tagNames` is an array of lowercased tag names (e.g. ["soloist",
+  // "encore"]) and `renderFn(baseImagePath, activeTagNames)` returns a Promise
+  // resolving to a data URL (or null to leave the base icon unchanged).
 
-  const PARALLEL_KIND_MAP = {
-    "+blowjob": "blowjob",
-    "parallel-blowjob": "blowjob",
-    "+handjob": "handjob",
-    "parallel-handjob": "handjob",
-    "+rimming": "rimming",
-    "parallel-rimming": "rimming",
-    "+pussy-licking": "pussy-licking",
-    "parallel-pussy-licking": "pussy-licking",
-    "+facesitting-him": "facesitting-him",
-    "parallel-facesitting-him": "facesitting-him",
-    "+facesitting-her": "facesitting-her",
-    "parallel-facesitting-her": "facesitting-her",
-  };
+  const overlayEntries = []; // { names: Set<string>, render: fn }
+  const overlayCompositeCache = new Map();
 
-  function parallelKindOf(tag) {
-    if (!tag || !tag.name) return null;
-    return PARALLEL_KIND_MAP[tag.name.trim().toLowerCase()] || null;
+  window.MarkerImprovements = Object.assign(window.MarkerImprovements || {}, {
+    registerOverlay(tagNames, renderFn) {
+      if (!Array.isArray(tagNames) || typeof renderFn !== "function") return;
+      const names = new Set(tagNames.map((n) => String(n).trim().toLowerCase()).filter(Boolean));
+      if (!names.size) return;
+      overlayEntries.push({ names, render: renderFn });
+      overlayCompositeCache.clear();
+    },
+  });
+
+  function isOverlayTag(tag) {
+    if (!tag || !tag.name) return false;
+    const name = tag.name.trim().toLowerCase();
+    return overlayEntries.some((e) => e.names.has(name));
   }
 
-  function parallelKindsOnMarker(marker) {
+  function overlayTagsOnMarker(marker) {
     const out = [];
     const seen = new Set();
     dedupedTags(marker).forEach((t) => {
       if (marker.primary_tag && String(t.id) === String(marker.primary_tag.id)) return;
-      const k = parallelKindOf(t);
-      if (k && !seen.has(k)) {
-        seen.add(k);
-        out.push(k);
+      if (isOverlayTag(t)) {
+        const name = t.name.trim().toLowerCase();
+        if (!seen.has(name)) {
+          seen.add(name);
+          out.push(name);
+        }
       }
     });
     return out;
   }
 
-  const parallelCompositeCache = new Map();
-
-  function loadSameOriginImage(url) {
-    return fetch(url, { credentials: "include" })
-      .then((r) => (r.ok ? r.blob() : Promise.reject(new Error("HTTP " + r.status))))
-      .then(
-        (blob) =>
-          new Promise((resolve, reject) => {
-            const objUrl = URL.createObjectURL(blob);
-            const im = new Image();
-            im.onload = () => {
-              URL.revokeObjectURL(objUrl);
-              resolve(im);
-            };
-            im.onerror = (e) => {
-              URL.revokeObjectURL(objUrl);
-              reject(e);
-            };
-            im.src = objUrl;
-          })
-      );
-  }
-
-  function detectStickHead(rgba, S, color) {
-    const mask = new Float32Array(S * S);
-    for (let i = 0; i < S * S; i++) {
-      const a = rgba[i * 4 + 3];
-      if (a <= 128) continue;
-      const r = rgba[i * 4];
-      const g = rgba[i * 4 + 1];
-      const b = rgba[i * 4 + 2];
-      if (color === "pink") {
-        if (r > 180 && g < 155 && b > 110 && r - g > 70) mask[i] = 1;
-      } else {
-        if (r > 90 && r < 165 && g > 110 && g < 185 && b > 130 && b < 210 && b - r > 15) mask[i] = 1;
-      }
-    }
-    let bestScore = -1e9;
-    let best = null;
-    for (const R of [5.5, 6.2, 7.0]) {
-      const rad = Math.ceil(R * 1.7);
-      const inPts = [];
-      const ringPts = [];
-      for (let dy = -rad; dy <= rad; dy++) {
-        for (let dx = -rad; dx <= rad; dx++) {
-          const d = Math.hypot(dx, dy);
-          if (d <= R * 0.88) inPts.push([dx, dy]);
-          else if (d >= R * 1.15 && d <= R * 1.6) ringPts.push([dx, dy]);
-        }
-      }
-      const invIn = 1 / Math.max(1, inPts.length);
-      const invRing = 1.15 / Math.max(1, ringPts.length);
-      for (let y = rad; y < S - rad; y++) {
-        for (let x = rad; x < S - rad; x++) {
-          if (mask[y * S + x] === 0) continue;
-          let sIn = 0;
-          for (let k = 0; k < inPts.length; k++) sIn += mask[(y + inPts[k][1]) * S + (x + inPts[k][0])];
-          let sRing = 0;
-          for (let k = 0; k < ringPts.length; k++) sRing += mask[(y + ringPts[k][1]) * S + (x + ringPts[k][0])];
-          const score = sIn * invIn - sRing * invRing;
-          if (score > bestScore) {
-            bestScore = score;
-            best = { hx: x / S, hy: y / S, hr: R / S, score };
-          }
-        }
-      }
-    }
-    return best && best.score >= 0.45 ? best : null;
-  }
-
-  function chooseOpenSide(rgba, S, head) {
-    const cx = Math.round(head.hx * S);
-    const cy = Math.round(head.hy * S);
-    const r = Math.max(4, Math.round(head.hr * S));
-    const inkIn = (x0, x1, y0, y1) => {
-      const xa = Math.max(0, x0), xb = Math.min(S, x1);
-      const ya = Math.max(0, y0), yb = Math.min(S, y1);
-      if (xb <= xa || yb <= ya) return 1;
-      let count = 0;
-      const tot = (xb - xa) * (yb - ya);
-      for (let y = ya; y < yb; y++) {
-        for (let x = xa; x < xb; x++) {
-          if (rgba[(y * S + x) * 4 + 3] > 30) count++;
-        }
-      }
-      return count / tot;
-    };
-    const leftInk = inkIn(cx - 5 * r, cx - r, cy - 2 * r, cy + 2 * r);
-    const rightInk = inkIn(cx + r, cx + 5 * r, cy - 2 * r, cy + 2 * r);
-    return leftInk <= rightInk ? -1 : 1;
-  }
-
-  function drawCanvasPlus(ctx, cx, cy, arm, w, col) {
-    ctx.save();
-    ctx.strokeStyle = col;
-    ctx.lineWidth = w;
-    ctx.lineCap = "round";
-    ctx.beginPath();
-    ctx.moveTo(cx - arm, cy);
-    ctx.lineTo(cx + arm, cy);
-    ctx.moveTo(cx, cy - arm);
-    ctx.lineTo(cx, cy + arm);
-    ctx.stroke();
-    ctx.restore();
-  }
-
-  function drawCanvasDick(ctx, bx, by, tx, ty, shaftR, side, col) {
-    const bx1 = bx - side * shaftR * 0.25, by1 = by + shaftR * 0.95;
-    const bx2 = bx + side * shaftR * 0.35, by2 = by + shaftR * 0.85;
-    const steps = 28;
-    for (const [halo, c] of [[shaftR * 0.32, "#ffffff"], [0, col]]) {
-      const rr = shaftR + halo;
-      ctx.fillStyle = c;
-      for (const [x, y] of [[bx1, by1], [bx2, by2]]) {
-        ctx.beginPath();
-        ctx.arc(x, y, shaftR * 0.9 + halo, 0, Math.PI * 2);
-        ctx.fill();
-      }
-      for (let k = 0; k <= steps; k++) {
-        const t = k / steps;
-        const curveY = Math.sin(t * Math.PI) * shaftR * 0.35;
-        const px = bx + (tx - bx) * t;
-        const py = by + (ty - by) * t + curveY;
-        const rad = rr * (t > 0.84 ? 1.14 : 1.0);
-        ctx.beginPath();
-        ctx.arc(px, py, rad, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-  }
-
-  function renderParallelComposite(imagePath, kinds) {
-    const key = `${imagePath}|${kinds.join(",")}`;
-    if (parallelCompositeCache.has(key)) return parallelCompositeCache.get(key);
-
-    const promise = (async () => {
-      try {
-        const im = await loadSameOriginImage(imagePath);
-        const S = 128;
-        const probe = document.createElement("canvas");
-        probe.width = S;
-        probe.height = S;
-        const pctx = probe.getContext("2d");
-        pctx.drawImage(im, 0, 0, S, S);
-        const rgba = pctx.getImageData(0, 0, S, S).data;
-
-        const pinkHead = detectStickHead(rgba, S, "pink");
-        const greyHead = detectStickHead(rgba, S, "grey");
-        if (!pinkHead && !greyHead) return null;
-
-        const W = 512;
-        const pad = Math.round(W * 0.28);
-        const big = document.createElement("canvas");
-        big.width = W + 2 * pad;
-        big.height = W + 2 * pad;
-        const ctx = big.getContext("2d");
-        ctx.drawImage(im, pad, pad, W, W);
-
-        const PINK = "#f867a6";
-        const GREY = "#8095ac";
-        let drewAny = false;
-
-        for (const kind of kinds) {
-          if (kind === "facesitting-him" || kind === "facesitting-her") {
-            const head = kind === "facesitting-him" ? greyHead : pinkHead;
-            if (!head) continue;
-            const cx = pad + head.hx * W, cy = pad + head.hy * W, r = head.hr * W;
-            const faceDir = head.hx < 0.5 ? 1 : -1;
-            const hipX = cx, hipY = cy - r * 1.15;
-            const topX = hipX - faceDir * r * 0.15, topY = hipY - r * 2.5;
-            const h2X = topX - faceDir * r * 0.05, h2Y = topY - r * 1.15;
-            const kneeX = hipX + faceDir * r * 1.25, kneeY = hipY - r * 0.45;
-            const footX = hipX + faceDir * r * 1.25, footY = cy + r * 0.95;
-            const lw = r * 1.15;
-            const seg = (x1, y1, x2, y2, w, col) => {
-              ctx.strokeStyle = col;
-              ctx.lineWidth = w;
-              ctx.lineCap = "round";
-              ctx.beginPath();
-              ctx.moveTo(x1, y1);
-              ctx.lineTo(x2, y2);
-              ctx.stroke();
-            };
-            for (const [halo, col] of [[r * 0.28, "#ffffff"], [0, PINK]]) {
-              seg(hipX, hipY, topX, topY, lw + halo * 2, col);
-              seg(hipX, hipY, kneeX, kneeY, lw * 0.85 + halo * 2, col);
-              seg(kneeX, kneeY, footX, footY, lw * 0.75 + halo * 2, col);
-              ctx.fillStyle = col;
-              ctx.beginPath();
-              ctx.arc(h2X, h2Y, r * 0.92 + halo, 0, Math.PI * 2);
-              ctx.fill();
-            }
-            drawCanvasPlus(ctx, h2X - faceDir * r * 1.75, h2Y + r * 0.3, r * 0.55, r * 0.3, PINK);
-            drewAny = true;
-            continue;
-          }
-
-          if (!pinkHead) continue;
-          const side = chooseOpenSide(rgba, S, pinkHead);
-          const cx = pad + pinkHead.hx * W, cy = pad + pinkHead.hy * W, r = pinkHead.hr * W;
-
-          if (kind === "blowjob") {
-            const ang = ((side === 1 ? 10 : 170) * Math.PI) / 180;
-            const tipX = cx + side * r * 1.12;
-            const tipY = cy + r * 0.05;
-            const len = r * 2.55;
-            const baseX = tipX + Math.cos(ang) * len;
-            const baseY = tipY + Math.sin(ang) * len;
-            drawCanvasDick(ctx, baseX, baseY, tipX, tipY, r * 0.35, side, GREY);
-            drawCanvasPlus(ctx, baseX + side * r * 1.05, baseY - r * 0.55, r * 0.52, r * 0.28, PINK);
-            drewAny = true;
-          } else if (kind === "handjob") {
-            const dx = cx + side * r * 2.75;
-            const dyBase = cy + r * 1.65;
-            const dyTip = cy - r * 0.75;
-            const shaftR = r * 0.34;
-            drawCanvasDick(ctx, dx, dyBase, dx, dyTip, shaftR, side, GREY);
-            const hyGrip = (dyBase + dyTip) * 0.52;
-            for (const [halo, col] of [[r * 0.12, "#ffffff"], [0, PINK]]) {
-              ctx.strokeStyle = col;
-              ctx.lineWidth = shaftR * 1.35 + halo * 2;
-              ctx.lineCap = "round";
-              ctx.beginPath();
-              ctx.moveTo(dx - side * r * 1.25, hyGrip + r * 0.35);
-              ctx.lineTo(dx, hyGrip);
-              ctx.stroke();
-              ctx.fillStyle = col;
-              ctx.beginPath();
-              ctx.ellipse(dx, hyGrip, shaftR * 1.55 + halo, (shaftR * 1.55 + halo) * 0.85, 0, 0, Math.PI * 2);
-              ctx.fill();
-            }
-            drawCanvasPlus(ctx, dx + side * r * 1.25, dyTip + r * 0.2, r * 0.52, r * 0.28, PINK);
-            drewAny = true;
-          } else if (kind === "rimming") {
-            const bx = cx + side * r * 1.95;
-            const by = cy - r * 0.15;
-            const cr = r * 0.92;
-            for (const [halo, col] of [[r * 0.14, "#ffffff"], [0, GREY]]) {
-              const rr = cr + halo;
-              ctx.fillStyle = col;
-              ctx.beginPath();
-              ctx.ellipse(bx, by - cr * 0.72, rr, rr * 0.65, 0, 0, Math.PI * 2);
-              ctx.fill();
-              ctx.beginPath();
-              ctx.ellipse(bx, by + cr * 0.52, rr, rr * 0.65, 0, 0, Math.PI * 2);
-              ctx.fill();
-            }
-            ctx.strokeStyle = "#ffffff";
-            ctx.lineWidth = Math.max(2, r * 0.14);
-            ctx.beginPath();
-            ctx.moveTo(bx - side * cr * 0.75, by);
-            ctx.lineTo(bx + side * cr * 0.25, by);
-            ctx.stroke();
-            ctx.fillStyle = "#ffffff";
-            ctx.beginPath();
-            ctx.arc(bx - side * cr * 0.42, by, r * 0.18, 0, Math.PI * 2);
-            ctx.fill();
-            drawCanvasPlus(ctx, bx + side * r * 1.65, by - r * 0.85, r * 0.52, r * 0.28, PINK);
-            drewAny = true;
-          } else if (kind === "pussy-licking") {
-            const px = cx + side * r * 2.1;
-            const py = cy - r * 0.2;
-            const rw = r * 0.85, rh = r * 1.45;
-            const traceAlmond = (cx0, cy0, w0, h0) => {
-              ctx.beginPath();
-              ctx.moveTo(cx0, cy0 - h0);
-              ctx.quadraticCurveTo(cx0 - w0 * 1.45, cy0, cx0, cy0 + h0);
-              ctx.quadraticCurveTo(cx0 + w0 * 1.45, cy0, cx0, cy0 - h0);
-              ctx.closePath();
-            };
-            traceAlmond(px, py, rw, rh);
-            ctx.fillStyle = "#ffffff";
-            ctx.fill();
-            ctx.strokeStyle = PINK;
-            ctx.lineWidth = Math.max(3, r * 0.24);
-            ctx.lineJoin = "round";
-            ctx.stroke();
-            ctx.fillStyle = PINK;
-            ctx.beginPath();
-            ctx.arc(px, py - rh * 0.42, r * 0.18, 0, Math.PI * 2);
-            ctx.fill();
-            traceAlmond(px, py + rh * 0.18, rw * 0.42, rh * 0.36);
-            ctx.lineWidth = Math.max(2, r * 0.16);
-            ctx.stroke();
-            drawCanvasPlus(ctx, px + side * r * 1.45, py - r * 0.95, r * 0.52, r * 0.28, PINK);
-            drewAny = true;
-          }
-        }
-
-        if (!drewAny) return null;
-
-        // Crop to non-empty bbox and re-center cleanly into W × W so nothing clips.
-        const bd = ctx.getImageData(0, 0, big.width, big.height).data;
-        let minX = big.width, minY = big.height, maxX = -1, maxY = -1;
-        for (let y = 0; y < big.height; y += 2) {
-          for (let x = 0; x < big.width; x += 2) {
-            if (bd[(y * big.width + x) * 4 + 3] > 20) {
-              if (x < minX) minX = x;
-              if (x > maxX) maxX = x;
-              if (y < minY) minY = y;
-              if (y > maxY) maxY = y;
-            }
-          }
-        }
-        if (maxX < minX) return null;
-        const cw = Math.max(1, maxX - minX + 4);
-        const ch = Math.max(1, maxY - minY + 4);
-        const scale = Math.min((W * 0.88) / cw, (W * 0.88) / ch, 1);
-        const nw = Math.round(cw * scale);
-        const nh = Math.round(ch * scale);
-        const out = document.createElement("canvas");
-        out.width = W;
-        out.height = W;
-        const octx = out.getContext("2d");
-        octx.drawImage(big, Math.max(0, minX - 2), Math.max(0, minY - 2), cw, ch, Math.round((W - nw) / 2), Math.round((W - nh) / 2), nw, nh);
-        return out.toDataURL("image/png");
-      } catch (err) {
-        return null;
-      }
-    })();
-
-    parallelCompositeCache.set(key, promise);
+  function renderOverlayComposite(imagePath, activeTagNames) {
+    if (!overlayEntries.length || !activeTagNames.length) return Promise.resolve(null);
+    const key = `${imagePath}|${activeTagNames.join(",")}`;
+    if (overlayCompositeCache.has(key)) return overlayCompositeCache.get(key);
+    const entry = overlayEntries.find((e) => activeTagNames.some((n) => e.names.has(n)));
+    if (!entry) return Promise.resolve(null);
+    const promise = Promise.resolve()
+      .then(() => entry.render(imagePath, activeTagNames))
+      .catch(() => null);
+    overlayCompositeCache.set(key, promise);
     return promise;
   }
 
-  function applyParallelComposite(img, marker, tag, parallelKinds) {
-    if (!combineParallelIcons || !parallelKinds.length) return;
+  function applyOverlayComposite(img, marker, tag, overlayNames) {
+    if (!combineModifierIcons || !overlayNames.length) return;
     if (!marker.primary_tag || String(tag.id) !== String(marker.primary_tag.id)) return;
-    renderParallelComposite(tag.image_path, parallelKinds).then((dataUrl) => {
-      if (dataUrl && img.isConnected) {
-        img.src = dataUrl;
-      }
+    renderOverlayComposite(tag.image_path, overlayNames).then((dataUrl) => {
+      if (dataUrl && img.isConnected) img.src = dataUrl;
     });
   }
 
   function tagsWithImages(marker) {
     const seenPaths = new Set();
-    const pKinds = combineParallelIcons && hideCombinedParallelIcons && marker.primary_tag && hasCustomImage(marker.primary_tag)
-      ? parallelKindsOnMarker(marker)
+    const overlays = combineModifierIcons && hideCombinedModifiers && marker.primary_tag && hasCustomImage(marker.primary_tag)
+      ? overlayTagsOnMarker(marker)
       : [];
     return dedupedTags(marker).filter((tag) => {
       if (!hasCustomImage(tag) || seenPaths.has(tag.image_path)) return false;
-      if (pKinds.length && String(tag.id) !== String(marker.primary_tag.id) && parallelKindOf(tag)) return false;
+      if (overlays.length && String(tag.id) !== String(marker.primary_tag.id) && isOverlayTag(tag)) return false;
       seenPaths.add(tag.image_path);
       return true;
     });
@@ -809,7 +496,7 @@
       if (editOnClick) openMarkerEditor(marker);
     };
 
-    const parallelKinds = preview ? [] : parallelKindsOnMarker(marker);
+    const overlayNames = preview ? [] : overlayTagsOnMarker(marker);
     tags.forEach((tag) => {
       const label = preview ? tag.name || "" : tag.name ? `${baseLabel} (${tag.name})` : baseLabel;
       const img = document.createElement("img");
@@ -841,7 +528,7 @@
       // marker's other tag images (if any) are unaffected.
       img.addEventListener("error", () => img.remove());
       bubble.appendChild(img);
-      applyParallelComposite(img, marker, tag, parallelKinds);
+      applyOverlayComposite(img, marker, tag, overlayNames);
     });
 
     if (tags.length > 1) removeDuplicateImages(bubble);
@@ -1421,9 +1108,9 @@
     markerTagsOnlyUnder = names(settings.markerTagsOnlyUnder);
     markerTagsNotUnder = names(settings.markerTagsNotUnder);
     showStashMarkerList = settings.showStashMarkerList === true;
-    combineParallelIcons = settings.disableParallelCombine !== true;
-    hideCombinedParallelIcons = settings.hideCombinedParallelIcons === true;
-    quickParallelTagsRaw = settings.quickParallelTags != null ? String(settings.quickParallelTags) : "";
+    combineModifierIcons = settings.disableIconCombine !== true;
+    hideCombinedModifiers = settings.hideCombinedModifiers === true;
+    quickModifierTagsRaw = settings.quickModifierTags != null ? String(settings.quickModifierTags) : "";
     quickBarTagCache = null;
     tagAncestorNames = new Map();
     if (settings.styleParentTags && (tagStyles.size || bubbleStyles.size)) {
@@ -1737,7 +1424,7 @@
     if (images.length) {
       const icons = document.createElement("div");
       icons.style.cssText = "display:flex;gap:4px;";
-      const parallelKinds = parallelKindsOnMarker(m);
+      const overlayNames = overlayTagsOnMarker(m);
       images.forEach((t) => {
         const img = document.createElement("img");
         img.src = t.image_path;
@@ -1750,7 +1437,7 @@
           "object-fit:contain;background:#fff;";
         img.addEventListener("error", () => img.remove());
         icons.appendChild(img);
-        applyParallelComposite(img, m, t, parallelKinds);
+        applyOverlayComposite(img, m, t, overlayNames);
       });
       applyTagStyles(icons);
       details.appendChild(icons);
@@ -2053,7 +1740,7 @@
         hideStashMarkerList(panel);
       }
       if (panel) {
-        try { mountParallelBar(panel); } catch (e) { /* never throw into Stash */ }
+        try { mountQuickModifierBar(panel); } catch (e) { /* never throw into Stash */ }
       }
     }, 200);
   }).observe(document.body, { childList: true, subtree: true });
@@ -2082,24 +1769,24 @@
     ) || null;
   }
 
-  // -- "Main position + choose parallels" quick bar in the marker form ----------
-  // Adds a compact icon toggle row (all children of `parallel-acts` + `POV`, or
-  // whatever is listed in `quickParallelTags`) directly below Primary Tag in
-  // Stash's Create / Edit Marker form, with a live <canvas> preview of the
-  // combined position icon. Stays invisible if none of those tags exist.
+  // -- Quick modifier bar in the marker form -----------------------------------
+  // Adds a compact icon toggle row for the tags configured in
+  // `quickModifierTags` (e.g. "Accompaniment, Encore") directly below Primary
+  // Tag in Stash's Create / Edit Marker form, with a live preview of the
+  // combined icon when an overlay renderer is registered. Invisible when empty.
 
   let quickBarTagCache = null; // Promise<{ quickTags: Tag[], byName: Map<lower, Tag> }>
   let quickBarHasTags = false;
 
   function parseQuickTagSpec(raw) {
-    const text = raw && raw.trim() ? raw.trim() : "parallel-acts, POV";
+    const text = raw && raw.trim() ? raw.trim() : "";
     if (text === "-") return [];
     return text.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   }
 
   function loadQuickBarCatalog() {
     if (quickBarTagCache) return quickBarTagCache;
-    const spec = parseQuickTagSpec(quickParallelTagsRaw);
+    const spec = parseQuickTagSpec(quickModifierTagsRaw);
     if (!spec.length) {
       quickBarTagCache = Promise.resolve({ quickTags: [], byName: new Map() });
       return quickBarTagCache;
@@ -2210,19 +1897,19 @@
     }
   }
 
-  function mountParallelBar(panel) {
+  function mountQuickModifierBar(panel) {
     const form = findStashMarkerForm(panel);
-    if (!form || form.dataset.parallelBarMounted) return;
+    if (!form || form.dataset.quickBarMounted) return;
     const { primary, tags } = formSelects(form);
     if (!primary || !tags) return;
-    form.dataset.parallelBarMounted = "1";
+    form.dataset.quickBarMounted = "1";
 
     loadQuickBarCatalog().then(({ quickTags, byName }) => {
       if (!quickTags.length || !form.isConnected) return;
-      if (form.querySelector(".marker-symbols-parallel-bar")) return;
+      if (form.querySelector(".marker-symbols-quick-bar")) return;
 
       const bar = document.createElement("div");
-      bar.className = "marker-symbols-parallel-bar";
+      bar.className = "marker-symbols-quick-bar";
       bar.style.cssText = [
         "display:flex",
         "align-items:center",
@@ -2235,7 +1922,7 @@
         "border:1px solid rgba(255,255,255,0.12)",
       ].join(";");
 
-      // Live combined icon preview (shown once a primary position with an image is picked).
+      // Live combined icon preview (shown once a primary tag with an image is picked).
       const previewImg = document.createElement("img");
       previewImg.alt = "Combined preview";
       previewImg.style.cssText = [
@@ -2294,7 +1981,7 @@
             const cur = formSelects(form);
             await toggleTagInForm(cur.tags, qt.name);
           } catch (err) {
-            console.warn("[Marker Symbols] Parallel toggle failed:", err);
+            console.warn("[Marker Symbols] Quick modifier toggle failed:", err);
           } finally {
             busy = false;
             btn.style.opacity = "";
@@ -2310,15 +1997,15 @@
         if (!form.isConnected) return;
         const cur = formSelects(form);
         const activeNames = readMultiTagNames(cur.tags);
-        const activeKinds = [];
+        const activeOverlays = [];
         buttons.forEach(({ btn, tag }) => {
-          const active = activeNames.has((tag.name || "").trim().toLowerCase());
+          const tLower = (tag.name || "").trim().toLowerCase();
+          const active = activeNames.has(tLower);
           btn.style.borderColor = active ? "#f867a6" : "rgba(255,255,255,0.22)";
           btn.style.background = active ? "rgba(248,103,166,0.24)" : "rgba(255,255,255,0.06)";
           btn.style.fontWeight = active ? "600" : "";
-          if (active) {
-            const k = parallelKindOf(tag);
-            if (k && !activeKinds.includes(k)) activeKinds.push(k);
+          if (active && isOverlayTag(tag) && !activeOverlays.includes(tLower)) {
+            activeOverlays.push(tLower);
           }
         });
 
@@ -2329,14 +2016,14 @@
           lastPreviewKey = "";
           return;
         }
-        const pKey = `${primTag.image_path}|${activeKinds.join(",")}`;
+        const pKey = `${primTag.image_path}|${activeOverlays.join(",")}`;
         if (pKey === lastPreviewKey) return;
         lastPreviewKey = pKey;
         previewImg.style.display = "block";
-        previewImg.title = activeKinds.length ? `${primTag.name} + ${activeKinds.join(", ")}` : primTag.name;
-        if (combineParallelIcons && activeKinds.length) {
+        previewImg.title = activeOverlays.length ? `${primTag.name} + ${activeOverlays.join(", ")}` : primTag.name;
+        if (combineModifierIcons && activeOverlays.length) {
           previewImg.src = primTag.image_path;
-          renderParallelComposite(primTag.image_path, activeKinds).then((url) => {
+          renderOverlayComposite(primTag.image_path, activeOverlays).then((url) => {
             if (url && previewImg.isConnected && lastPreviewKey === pKey) previewImg.src = url;
           });
         } else {
@@ -2941,15 +2628,15 @@
     return new Response(JSON.stringify(json), { status: response.status, statusText: response.statusText, headers: response.headers });
   }
 
-  // -- Primary Tag smart parallel mode ------------------------------------------
+  // -- Primary Tag quick-modifier mode -----------------------------------------
   // When Primary Tag in the marker form ALREADY has a tag selected and the user
   // hasn't cleared it or typed a replacement search yet, focusing Primary Tag
-  // shows ONLY the quick parallel/POV tags (instead of the whole tag list).
+  // shows ONLY the configured quick modifier tags (e.g. Accompaniment, Encore).
   // Picking one toggles it in the secondary Tags field (leaving Primary Tag
   // untouched). Clearing Primary Tag (Backspace / ×) or typing any text
   // immediately restores the full tag list so you can change Primary Tag.
 
-  function primaryParallelModeInfo() {
+  function primaryQuickModifierMode() {
     if (!quickBarHasTags) return null;
     if (document.documentElement.classList.contains("marker-symbols-filling")) return null;
     const active = document.activeElement;
@@ -2963,7 +2650,7 @@
     if (!primName) return null;
     const typed = active.tagName === "INPUT" ? (active.value || "").trim() : "";
     if (typed) return null;
-    const spec = parseQuickTagSpec(quickParallelTagsRaw);
+    const spec = parseQuickTagSpec(quickModifierTagsRaw);
     if (!spec.length) return null;
     return { form, primary, tags, primName, spec };
   }
@@ -2985,22 +2672,22 @@
   }
 
   // Intercept mouse/Enter selection on the Primary Tag dropdown while in
-  // parallel mode so picking a +tag toggles it in secondary Tags instead of
+  // quick-modifier mode so picking a modifier toggles it in secondary Tags instead of
   // overwriting Primary Tag.
-  let parallelPickBusy = false;
-  async function handlePrimaryParallelPick(option, info) {
-    if (parallelPickBusy) return;
+  let quickPickBusy = false;
+  async function handlePrimaryQuickPick(option, info) {
+    if (quickPickBusy) return;
     const pickedName = optionTagName(option);
     if (!pickedName) return;
-    parallelPickBusy = true;
+    quickPickBusy = true;
     try {
       const primInput = info.primary.querySelector("input");
       if (primInput) primInput.blur();
       await toggleTagInForm(info.tags, pickedName);
     } catch (err) {
-      console.warn("[Marker Symbols] Primary parallel pick failed:", err);
+      console.warn("[Marker Symbols] Primary quick-modifier pick failed:", err);
     } finally {
-      parallelPickBusy = false;
+      quickPickBusy = false;
     }
   }
 
@@ -3008,27 +2695,27 @@
     try {
       const option = e.target && e.target.closest && e.target.closest('[class*="react-select__option"]');
       if (!option) return;
-      const info = primaryParallelModeInfo();
+      const info = primaryQuickModifierMode();
       if (!info) return;
       // Only intercept if this menu belongs to the Primary Tag select.
       const menu = option.closest('[class*="react-select__menu"]');
       if (!menu) return;
       e.preventDefault();
       e.stopPropagation();
-      handlePrimaryParallelPick(option, info);
+      handlePrimaryQuickPick(option, info);
     } catch (err) { /* never throw into Stash */ }
   }, true);
 
   document.addEventListener("keydown", (e) => {
     try {
-      const info = primaryParallelModeInfo();
+      const info = primaryQuickModifierMode();
       if (!info) return;
       if (e.key === "Enter") {
         const focused = document.querySelector('[class*="react-select__option--is-focused"]');
         if (!focused) return;
         e.preventDefault();
         e.stopPropagation();
-        handlePrimaryParallelPick(focused, info);
+        handlePrimaryQuickPick(focused, info);
       } else if (e.key === "Backspace" || e.key === "Delete") {
         // After react-select clears the primary tag, re-trigger search so the
         // full tag list appears immediately without needing a keystroke.
@@ -3051,7 +2738,7 @@
     registerWithTagImprovements.done = true;
     window.TagImprovementsSearch.addFilter((tag, ancestorIds, ancestorNames) => {
       if (!markerFormHasFocus()) return true;
-      const pInfo = primaryParallelModeInfo();
+      const pInfo = primaryQuickModifierMode();
       if (pInfo) {
         return matchesQuickSpec(tag, ancestorNames, pInfo.spec);
       }

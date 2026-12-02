@@ -44,9 +44,9 @@
 
   // -- settings -------------------------------------------------------------------
 
-  let hiddenParents = ["stashdb-expand"];
+  let hiddenParents = [];
   function parseHiddenParents(raw) {
-    const text = (raw == null || raw === "") ? "stashdb-expand" : String(raw).trim();
+    const text = (raw == null) ? "" : String(raw).trim();
     if (!text || text === "-") return [];
     return text.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
   }

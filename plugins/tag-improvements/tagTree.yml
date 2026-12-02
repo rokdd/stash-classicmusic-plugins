@@ -1,6 +1,6 @@
 name: Tag Improvements
 description: "Tag tools for Stash: a collapsible tree of all tags on the Tags page (with images, descriptions and counts); tag descriptions copied from StashDB and kept up to date; scraping a scene from its Edit tab adds the scraped tags to the existing ones instead of replacing them; and a tag for every composer (performers with a composer custom field), kept in step."
-version: 0.0.27
+version: 0.0.28
 url: https://github.com/rokdd/stash-classicmusic-plugins/tree/main/plugins/tag-improvements
 exec:
   - python
@@ -28,7 +28,7 @@ hooks:
     defaultArgs:
       mode: composer_hook
   - name: Expand compound tags automatically
-    description: When a scene or marker is saved with a tag under stashdb-expand (or listed in Expand tag rules), replaces that compound tag with its component tags (e.g. Base Position + Modifier).
+    description: When a scene or marker is saved with a tag under the configured Auto-expand parent tag (or listed in Extra expand rules), replaces that compound tag with its component tags (e.g. Symphony + Soloist).
     triggeredBy:
       - Scene.Update.Post
       - SceneMarker.Create.Post
@@ -45,7 +45,7 @@ tasks:
     defaultArgs:
       mode: sync_composers
   - name: Expand compound tags
-    description: Expands every scene and marker carrying a compound tag under stashdb-expand (or listed in Expand tag rules) into its component tags.
+    description: Expands every scene and marker carrying a compound tag under the configured Auto-expand parent tag (or listed in Extra expand rules) into its component tags.
     defaultArgs:
       mode: expand_all
 settings:
@@ -95,13 +95,13 @@ settings:
     type: STRING
   hideTagsUnder:
     displayName: Hide tags under (in tag pickers)
-    description: "Parent tag names (comma-separated) whose tags and sub-tags are hidden from tag dropdowns everywhere. Empty: stashdb-expand. A single - switches hiding off."
+    description: "Parent tag names (comma-separated) whose tags and sub-tags are hidden from tag dropdowns everywhere (e.g. Internal, Compound Tags). Empty: show all tags."
     type: STRING
   expandParentTag:
     displayName: Auto-expand parent tag
-    description: "Parent tag whose children are expanded automatically when saved on a scene or marker, using an 'expand: Tag A + Tag B' line in each tag's description. Empty: stashdb-expand. A single - switches it off."
+    description: "Parent tag whose children are expanded automatically when saved on a scene or marker, using an 'expand: Tag A + Tag B' line in each tag's description (e.g. Compound Tags). Empty: off."
     type: STRING
   expandRules:
     displayName: Extra expand rules
-    description: "Optional extra compound tag expansion rules, one per line: Source Tag => Target 1 + Target 2."
+    description: "Optional extra compound tag expansion rules, one per line: Source Tag => Target 1 + Target 2 (e.g. Violin Concerto => Concerto + Violin)."
     type: STRING

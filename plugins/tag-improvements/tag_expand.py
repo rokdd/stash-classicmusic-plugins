@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
 """
-Expand compound tags (e.g. StashDB scrape-receiver tags under ``stashdb-expand``)
-into two or more simpler tags (Base Position + Modifier).
+Expand compound tags (e.g. tags under a configured parent tag such as
+``Compound Tags``) into two or more simpler tags (e.g. ``Symphony + Soloist``).
 
 Rules come from either:
-  - the descriptions of tags under the configured parent tag (default:
-    ``stashdb-expand``): any line starting with ``expand:`` lists target tag
-    names separated by ``+``, e.g. ``expand: Doggy Style + +blowjob``;
+  - the descriptions of tags under the configured parent tag: any line starting
+    with ``expand:`` lists target tag names separated by `` + ``, e.g.
+    ``expand: String Quartet + Encore``;
   - or the ``expandRules`` plugin setting (one ``Source => Target 1 + Target 2``
     rule per line).
 
@@ -66,7 +66,7 @@ def _has_ancestor(tag, by_id, parent_name_lower):
 
 def _build_rules(tags, by_id, by_name, settings):
     """Return {source_tag_id: [target_tag_id, ...]}."""
-    parent_name = (settings.get("expandParentTag") or "stashdb-expand").strip()
+    parent_name = (settings.get("expandParentTag") or "").strip()
     rules = {}
 
     if parent_name and parent_name != "-":
