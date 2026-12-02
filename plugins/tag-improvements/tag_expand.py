@@ -27,7 +27,7 @@ def _parse_targets(text):
 
 
 def _load_tag_catalog(stash):
-    data = stash.gql(
+    data = stash.call(
         """
         query {
           findTags(filter: { per_page: -1 }) {
@@ -107,7 +107,7 @@ def _build_rules(tags, by_id, by_name, settings):
 
 
 def _expand_scene(stash, scene_id, rules, log_info):
-    data = stash.gql(
+    data = stash.call(
         """
         query($id: ID!) {
           findScene(id: $id) { id tags { id } }
@@ -129,7 +129,7 @@ def _expand_scene(stash, scene_id, rules, log_info):
                     updated.append(repl)
         elif tid not in updated:
             updated.append(tid)
-    stash.gql(
+    stash.call(
         "mutation($input: SceneUpdateInput!) { sceneUpdate(input: $input) { id } }",
         {"input": {"id": str(scene_id), "tag_ids": updated}},
     )
@@ -138,7 +138,7 @@ def _expand_scene(stash, scene_id, rules, log_info):
 
 
 def _expand_marker(stash, marker_id, rules, log_info):
-    data = stash.gql(
+    data = stash.call(
         """
         query($id: ID!) {
           findSceneMarkers(scene_marker_filter: {}, filter: { per_page: 1 }, ids: [$id]) {
@@ -188,7 +188,7 @@ def _expand_marker(stash, marker_id, rules, log_info):
     }
     if m.get("end_seconds") is not None:
         inp["end_seconds"] = m["end_seconds"]
-    stash.gql(
+    stash.call(
         "mutation($input: SceneMarkerUpdateInput!) { sceneMarkerUpdate(input: $input) { id } }",
         {"input": inp},
     )
@@ -222,7 +222,7 @@ def run(stash, settings, log_info, log_progress, hook=None):
     seen_markers = set()
     for idx, src_id in enumerate(source_ids):
         log_progress((idx + 0.5) / max(total, 1))
-        s_data = stash.gql(
+        s_data = stash.call(
             """
             query($tid: [ID!]) {
               findScenes(scene_filter: { tags: { value: $tid, modifier: INCLUDES } }, filter: { per_page: -1 }) {
@@ -238,7 +238,7 @@ def run(stash, settings, log_info, log_progress, hook=None):
                 seen_scenes.add(sid)
                 if _expand_scene(stash, sid, rules, log_info):
                     scenes_done += 1
-        m_data = stash.gql(
+        m_data = stash.call(
             """
             query($tid: [ID!]) {
               findSceneMarkers(scene_marker_filter: { tags: { value: $tid, modifier: INCLUDES } }, filter: { per_page: -1 }) {
