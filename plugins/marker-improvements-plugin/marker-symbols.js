@@ -307,6 +307,7 @@
       if (!names.size) return;
       overlayEntries.push({ names, render: renderFn });
       overlayCompositeCache.clear();
+      if (lastMarkers && lastMarkers.length) scheduleMarkerReload();
     },
   });
 
@@ -471,9 +472,9 @@
     ].join(";");
 
     // The tail: a small square rotated 45° so one corner points straight
-    // down at the start of the marker's range, half-overlapping the
-    // bubble's own bottom edge.
+    // down at the marker's range, half-overlapping the bubble's own bottom edge.
     const tail = document.createElement("div");
+    tail.className = "marker-symbols-tail";
     tail.style.cssText = [
       "position:absolute",
       `left:${TAIL_INSET_PX}px`,
@@ -891,6 +892,8 @@
     style.id = "marker-symbols-style";
     style.textContent = [
       `.${NOT_STARTED_CLASS} .marker-symbols-bubble { display: none !important; }`,
+      ".marker-symbols-bubble:hover { z-index: 50 !important; }",
+      ".marker-symbols-connector-svg { position: absolute; left: 0; top: 100%; width: 1px; height: 1px; overflow: visible; pointer-events: none; }",
       // The marker playing right now (see updateTimelineProgress): an
       // amber outline on its seek bar bubble, and an amber frame, tint and
       // "Playing" badge on its row in the marker list.
@@ -950,16 +953,30 @@
   // -- bubbles don't overlap -------------------------------------------------------
   //
   // Bubbles of markers close together would sit on top of each other. This
-  // stacks them in rows instead: left to right, each bubble goes into the
-  // lowest row where it doesn't touch the bubble before it, and each row sits
-  // above the tallest bubble of the row below. A raised bubble gets a thin
-  // line down to its marker, so it's still clear which marker it belongs to.
+  // packs them as low as possible without crossing connector lines:
+  //   1. Within each row, bubbles slide gently left/right (via Pool Adjacent
+  //      Violators isotonic regression, preserving left-to-right order) so
+  //      nearby bubbles sit side by side on row 0 instead of towering upward.
+  //   2. Only when a row can't accommodate a bubble within a reasonable shift
+  //      limit (or total width exceeds the seek bar) does it lift to the next
+  //      row — using a local 2D skyline (only lifting above the bubbles
+  //      actually below its x-interval, never the tallest bubble on the bar).
+  //   3. Whenever a bubble still overlaps its own marker range on row 0, its
+  //      speech-bubble tail simply moves along its bottom edge to sit directly
+  //      on its own range (zero stem). Otherwise a crisp SVG connector runs
+  //      from the bubble's bottom edge to its range — monotonic on row 0 so
+  //      connectors never cross, and lower z-index on upper rows so stems pass
+  //      behind lower bubbles instead of cutting across them.
   //
   // Sizes change as images load, when the player is resized, and when the
   // ranges (and so the bubbles) are shown or hidden, so a ResizeObserver
   // re-runs the layout whenever any bubble changes size.
 
   const BUBBLE_GAP_PX = 4;
+  const MAX_SHIFT_ROW0_PX = 160;
+  const MAX_SHIFT_UPPER_PX = 110;
+  const SHIFTED_LIFT_PX = 14;
+  const SVG_NS = "http://www.w3.org/2000/svg";
   let layoutPending = false;
   const bubbleResizeObserver =
     typeof ResizeObserver === "function" ? new ResizeObserver(() => scheduleBubbleLayout()) : null;
@@ -973,54 +990,195 @@
     });
   }
 
-  function setBubbleLift(bubble, lift) {
-    bubble.style.marginBottom = `${6 + lift}px`;
-    let line = bubble.querySelector(".marker-symbols-connector");
-    if (!lift) {
-      if (line) line.remove();
+  // Exact minimum-displacement monotonic packing of `rowItems` inside
+  // [minX, maxX] with at least `gap` px between neighbours (Pool Adjacent
+  // Violators). Returns { xs, maxShift } or null if total width exceeds bar.
+  function packRowHorizontal(rowItems, minX, maxX, gap) {
+    const n = rowItems.length;
+    if (!n) return { xs: [], maxShift: 0 };
+    const offsets = new Array(n);
+    let totalW = 0;
+    for (let i = 0; i < n; i++) {
+      offsets[i] = totalW;
+      totalW += rowItems[i].width + (i < n - 1 ? gap : 0);
+    }
+    const avail = maxX - minX;
+    if (n > 1 && totalW > avail) return null;
+
+    const blocks = [];
+    for (let i = 0; i < n; i++) {
+      const target = rowItems[i].idealLeft - offsets[i];
+      blocks.push({ sum: target, count: 1, start: i, end: i });
+      while (blocks.length >= 2) {
+        const b = blocks[blocks.length - 1];
+        const a = blocks[blocks.length - 2];
+        if (a.sum / a.count > b.sum / b.count) {
+          a.sum += b.sum;
+          a.count += b.count;
+          a.end = b.end;
+          blocks.pop();
+        } else {
+          break;
+        }
+      }
+    }
+
+    const lo = minX;
+    const hi = Math.max(minX, maxX - totalW);
+    const xs = new Array(n);
+    let maxShift = 0;
+    for (let k = 0; k < blocks.length; k++) {
+      const blk = blocks[k];
+      const base = Math.max(lo, Math.min(hi, blk.sum / blk.count));
+      for (let i = blk.start; i <= blk.end; i++) {
+        xs[i] = base + offsets[i];
+        const sh = Math.abs(xs[i] - rowItems[i].idealLeft);
+        if (sh > maxShift) maxShift = sh;
+      }
+    }
+    return { xs, maxShift };
+  }
+
+  function applyBubblePlacement(item) {
+    const { b, x, width, lift, row, tickLeft, rangeStart, rangeEnd, overOwnRange } = item;
+    b.style.left = `${Math.round(x - tickLeft)}px`;
+    b.style.marginBottom = `${6 + lift}px`;
+    // Lower rows sit above upper rows so an upper row's connector passes
+    // behind lower bubbles rather than drawing across them.
+    b.style.zIndex = String(Math.max(1, 10 - row));
+
+    const oldLine = b.querySelector(".marker-symbols-connector");
+    if (oldLine) oldLine.remove();
+    const oldSvg = b.querySelector(".marker-symbols-connector-svg");
+    if (oldSvg) oldSvg.remove();
+
+    const tail = b.querySelector(".marker-symbols-tail");
+    const tailMin = x + Math.min(TAIL_INSET_PX, width / 2);
+    const tailMax = x + Math.max(width - TAIL_INSET_PX, width / 2);
+
+    if (lift === 0 && overOwnRange) {
+      if (tail) {
+        const preferred = Math.min(rangeEnd, rangeStart + Math.min(TAIL_INSET_PX, (rangeEnd - rangeStart) / 2));
+        const tailScreenX = Math.max(tailMin, Math.min(tailMax, preferred));
+        tail.style.left = `${Math.round(tailScreenX - x)}px`;
+        tail.style.display = "";
+      }
       return;
     }
-    if (!line) {
-      line = document.createElement("div");
-      line.className = "marker-symbols-connector";
-      line.style.cssText =
-        `position:absolute;left:${TAIL_INSET_PX}px;top:100%;width:2px;margin-left:-1px;` +
-        "background:inherit;pointer-events:none;";
-      bubble.appendChild(line);
+
+    const anchorX = Math.max(rangeStart, Math.min(rangeEnd, x + width / 2));
+    const exitX = Math.max(tailMin, Math.min(tailMax, anchorX));
+    if (tail) {
+      tail.style.left = `${Math.round(exitX - x)}px`;
+      tail.style.display = "";
     }
-    line.style.height = `${lift + 6}px`;
+
+    const x1 = Math.round(exitX - x);
+    const x2 = Math.round(anchorX - x);
+    const y2 = Math.round(lift + 6);
+
+    const svg = document.createElementNS(SVG_NS, "svg");
+    svg.setAttribute("class", "marker-symbols-connector-svg");
+    const casing = document.createElementNS(SVG_NS, "line");
+    casing.setAttribute("x1", String(x1));
+    casing.setAttribute("y1", "0");
+    casing.setAttribute("x2", String(x2));
+    casing.setAttribute("y2", String(y2));
+    casing.setAttribute("stroke", "rgba(0,0,0,0.45)");
+    casing.setAttribute("stroke-width", "4");
+    casing.setAttribute("stroke-linecap", "round");
+    const stroke = document.createElementNS(SVG_NS, "line");
+    stroke.setAttribute("x1", String(x1));
+    stroke.setAttribute("y1", "0");
+    stroke.setAttribute("x2", String(x2));
+    stroke.setAttribute("y2", String(y2));
+    stroke.setAttribute("stroke", "#ffffff");
+    stroke.setAttribute("stroke-width", "2");
+    stroke.setAttribute("stroke-linecap", "round");
+    svg.appendChild(casing);
+    svg.appendChild(stroke);
+    b.appendChild(svg);
   }
 
   function layoutBubbles() {
-    // Only bubbles on screen right now: a hidden one has no size.
-    const items = mountedIcons
-      .filter((b) => b.isConnected && b.offsetWidth)
+    const visible = mountedIcons.filter((b) => b.isConnected && b.offsetWidth);
+    if (!visible.length) return;
+
+    const firstTick = visible[0].parentElement;
+    const barEl =
+      (firstTick && firstTick.closest && firstTick.closest(".vjs-progress-holder")) ||
+      (firstTick && firstTick.offsetParent) ||
+      null;
+    const barRect = barEl ? barEl.getBoundingClientRect() : null;
+    const barLeft = barRect && barRect.width ? barRect.left : 0;
+    const barRight = barRect && barRect.width ? barRect.right : window.innerWidth;
+
+    const items = visible
       .map((b) => {
         const tick = b.parentElement.getBoundingClientRect();
-        const left = tick.left - TAIL_INSET_PX; // bubbles start at their range's start
-        return { b, left, right: left + b.offsetWidth, height: b.offsetHeight };
+        const width = b.offsetWidth;
+        const height = b.offsetHeight;
+        const tickLeft = tick.left;
+        const rangeStart = tick.left;
+        const rangeEnd = Math.max(tick.right, tick.left + 2);
+        const idealLeft = Math.max(barLeft, Math.min(barRight - width, tickLeft - TAIL_INSET_PX));
+        return { b, tickLeft, rangeStart, rangeEnd, idealLeft, width, height };
       })
-      .sort((x, y) => x.left - y.left);
+      .sort((a, b) => a.tickLeft - b.tickLeft);
 
-    const rows = []; // per row: right edge of its last bubble, tallest bubble
+    // Step 1: pack into minimum rows, sliding horizontally within each row.
+    const rows = []; // { items: [], xs: [] }
     items.forEach((item) => {
-      let row = rows.findIndex((r) => r.right + BUBBLE_GAP_PX <= item.left);
-      if (row === -1) {
-        row = rows.length;
-        rows.push({ right: -Infinity, height: 0 });
+      let placed = false;
+      for (let r = 0; r < rows.length; r++) {
+        const cand = rows[r].items.concat(item);
+        const res = packRowHorizontal(cand, barLeft, barRight, BUBBLE_GAP_PX);
+        const limit = r === 0 ? MAX_SHIFT_ROW0_PX : MAX_SHIFT_UPPER_PX;
+        if (res && res.maxShift <= limit) {
+          rows[r].items = cand;
+          rows[r].xs = res.xs;
+          placed = true;
+          break;
+        }
       }
-      rows[row].right = item.right;
-      rows[row].height = Math.max(rows[row].height, item.height);
-      item.row = row;
+      if (!placed) {
+        const res = packRowHorizontal([item], barLeft, barRight, BUBBLE_GAP_PX);
+        rows.push({ items: [item], xs: res ? res.xs : [item.idealLeft] });
+      }
     });
 
-    const lifts = [];
-    let lift = 0;
-    rows.forEach((r, i) => {
-      lifts[i] = lift;
-      lift += r.height + BUBBLE_GAP_PX;
+    // Step 2: compute local 2D skyline lift per bubble (only lifted above
+    // bubbles that actually overlap its x-interval on lower rows).
+    const placedAll = [];
+    rows.forEach((rowObj, r) => {
+      rowObj.items.forEach((item, idx) => {
+        const x = rowObj.xs[idx];
+        const tailMin = x + Math.min(TAIL_INSET_PX, item.width / 2);
+        const tailMax = x + Math.max(item.width - TAIL_INSET_PX, item.width / 2);
+        const overOwnRange = tailMin <= item.rangeEnd + 1 && tailMax >= item.rangeStart - 1;
+
+        let lift = 0;
+        if (r === 0) {
+          lift = overOwnRange ? 0 : SHIFTED_LIFT_PX;
+        } else {
+          for (let j = 0; j < placedAll.length; j++) {
+            const below = placedAll[j];
+            if (below.x + below.width + BUBBLE_GAP_PX > x && below.x < x + item.width + BUBBLE_GAP_PX) {
+              lift = Math.max(lift, below.lift + below.height + BUBBLE_GAP_PX);
+            }
+          }
+          if (lift === 0 && !overOwnRange) lift = SHIFTED_LIFT_PX;
+        }
+
+        item.x = x;
+        item.row = r;
+        item.lift = lift;
+        item.overOwnRange = overOwnRange;
+        placedAll.push(item);
+      });
     });
-    items.forEach((item) => setBubbleLift(item.b, lifts[item.row]));
+
+    placedAll.forEach(applyBubblePlacement);
   }
 
   // Pairs every .vjs-marker-range found (sorted left-to-right) against
