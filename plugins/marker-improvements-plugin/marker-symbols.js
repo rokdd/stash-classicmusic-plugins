@@ -2089,6 +2089,7 @@
   // combined position icon. Stays invisible if none of those tags exist.
 
   let quickBarTagCache = null; // Promise<{ quickTags: Tag[], byName: Map<lower, Tag> }>
+  let quickBarHasTags = false;
 
   function parseQuickTagSpec(raw) {
     const text = raw && raw.trim() ? raw.trim() : "parallel-acts, POV";
@@ -2137,6 +2138,7 @@
             if (direct) add(direct);
           }
         });
+        quickBarHasTags = picked.length > 0;
         return { quickTags: picked, byName };
       })
       .catch(() => ({ quickTags: [], byName: new Map() }));
@@ -2939,6 +2941,109 @@
     return new Response(JSON.stringify(json), { status: response.status, statusText: response.statusText, headers: response.headers });
   }
 
+  // -- Primary Tag smart parallel mode ------------------------------------------
+  // When Primary Tag in the marker form ALREADY has a tag selected and the user
+  // hasn't cleared it or typed a replacement search yet, focusing Primary Tag
+  // shows ONLY the quick parallel/POV tags (instead of the whole tag list).
+  // Picking one toggles it in the secondary Tags field (leaving Primary Tag
+  // untouched). Clearing Primary Tag (Backspace / ×) or typing any text
+  // immediately restores the full tag list so you can change Primary Tag.
+
+  function primaryParallelModeInfo() {
+    if (!quickBarHasTags) return null;
+    if (document.documentElement.classList.contains("marker-symbols-filling")) return null;
+    const active = document.activeElement;
+    if (!active || !active.closest) return null;
+    const form = active.closest("form");
+    const panel = findMarkersPanel();
+    if (!form || !((panel && panel.contains(form)) || (movedForm && movedForm.form === form))) return null;
+    const { primary, tags } = formSelects(form);
+    if (!primary || !tags || !primary.contains(active)) return null;
+    const primName = readPrimaryName(primary);
+    if (!primName) return null;
+    const typed = active.tagName === "INPUT" ? (active.value || "").trim() : "";
+    if (typed) return null;
+    const spec = parseQuickTagSpec(quickParallelTagsRaw);
+    if (!spec.length) return null;
+    return { form, primary, tags, primName, spec };
+  }
+
+  function matchesQuickSpec(tag, ancestorNames, spec) {
+    const name = ((tag && tag.name) || "").trim().toLowerCase();
+    return spec.some((want) => name === want || (ancestorNames || []).includes(want));
+  }
+
+  function optionTagName(option) {
+    const named = option.querySelector(".react-select-image-option > span:first-child");
+    if (named) return named.textContent.trim();
+    let text = "";
+    option.childNodes.forEach((n) => {
+      if (n.nodeType === 1 && /tag-search-|marker-symbols-parents/.test(n.className || "")) return;
+      text += n.textContent;
+    });
+    return text.trim();
+  }
+
+  // Intercept mouse/Enter selection on the Primary Tag dropdown while in
+  // parallel mode so picking a +tag toggles it in secondary Tags instead of
+  // overwriting Primary Tag.
+  let parallelPickBusy = false;
+  async function handlePrimaryParallelPick(option, info) {
+    if (parallelPickBusy) return;
+    const pickedName = optionTagName(option);
+    if (!pickedName) return;
+    parallelPickBusy = true;
+    try {
+      const primInput = info.primary.querySelector("input");
+      if (primInput) primInput.blur();
+      await toggleTagInForm(info.tags, pickedName);
+    } catch (err) {
+      console.warn("[Marker Symbols] Primary parallel pick failed:", err);
+    } finally {
+      parallelPickBusy = false;
+    }
+  }
+
+  document.addEventListener("mousedown", (e) => {
+    try {
+      const option = e.target && e.target.closest && e.target.closest('[class*="react-select__option"]');
+      if (!option) return;
+      const info = primaryParallelModeInfo();
+      if (!info) return;
+      // Only intercept if this menu belongs to the Primary Tag select.
+      const menu = option.closest('[class*="react-select__menu"]');
+      if (!menu) return;
+      e.preventDefault();
+      e.stopPropagation();
+      handlePrimaryParallelPick(option, info);
+    } catch (err) { /* never throw into Stash */ }
+  }, true);
+
+  document.addEventListener("keydown", (e) => {
+    try {
+      const info = primaryParallelModeInfo();
+      if (!info) return;
+      if (e.key === "Enter") {
+        const focused = document.querySelector('[class*="react-select__option--is-focused"]');
+        if (!focused) return;
+        e.preventDefault();
+        e.stopPropagation();
+        handlePrimaryParallelPick(focused, info);
+      } else if (e.key === "Backspace" || e.key === "Delete") {
+        // After react-select clears the primary tag, re-trigger search so the
+        // full tag list appears immediately without needing a keystroke.
+        const prim = info.primary;
+        setTimeout(() => {
+          if (readPrimaryName(prim)) return;
+          const inp = prim.querySelector("input");
+          if (inp && document.activeElement === inp) {
+            inp.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        }, 60);
+      }
+    } catch (err) { /* never throw into Stash */ }
+  }, true);
+
   // With Tag Improvements installed, it answers tag searches itself from
   // the whole tag list; the limits are applied there, by tag names.
   function registerWithTagImprovements() {
@@ -2946,6 +3051,10 @@
     registerWithTagImprovements.done = true;
     window.TagImprovementsSearch.addFilter((tag, ancestorIds, ancestorNames) => {
       if (!markerFormHasFocus()) return true;
+      const pInfo = primaryParallelModeInfo();
+      if (pInfo) {
+        return matchesQuickSpec(tag, ancestorNames, pInfo.spec);
+      }
       const only = markerTagsOnlyUnder.map((n) => n.toLowerCase());
       const not = markerTagsNotUnder.map((n) => n.toLowerCase());
       if (only.length && !ancestorNames.some((n) => only.includes(n))) return false;
