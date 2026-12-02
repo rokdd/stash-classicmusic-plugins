@@ -228,6 +228,8 @@
   // Parallel-act live <canvas> combiner settings.
   let combineParallelIcons = true;
   let hideCombinedParallelIcons = false;
+  // Quick-toggle bar in Stash's Create/Edit Marker form ("parallel-acts, POV" by default).
+  let quickParallelTagsRaw = "";
   // With the "Custom styles also match parent tags" setting on: tag id →
   // lowercased names of every tag above it in the hierarchy (parents,
   // their parents, …). Empty with the setting off.
@@ -1421,6 +1423,8 @@
     showStashMarkerList = settings.showStashMarkerList === true;
     combineParallelIcons = settings.disableParallelCombine !== true;
     hideCombinedParallelIcons = settings.hideCombinedParallelIcons === true;
+    quickParallelTagsRaw = settings.quickParallelTags != null ? String(settings.quickParallelTags) : "";
+    quickBarTagCache = null;
     tagAncestorNames = new Map();
     if (settings.styleParentTags && (tagStyles.size || bubbleStyles.size)) {
       try {
@@ -2048,6 +2052,9 @@
         placeTimeline(panel, view);
         hideStashMarkerList(panel);
       }
+      if (panel) {
+        try { mountParallelBar(panel); } catch (e) { /* never throw into Stash */ }
+      }
     }, 200);
   }).observe(document.body, { childList: true, subtree: true });
 
@@ -2073,6 +2080,283 @@
     return Array.from(panel.querySelectorAll("form")).find(
       (f) => !f.closest(`#${TIMELINE_ID}`) && f.querySelector('[class*="react-select__control"]')
     ) || null;
+  }
+
+  // -- "Main position + choose parallels" quick bar in the marker form ----------
+  // Adds a compact icon toggle row (all children of `parallel-acts` + `POV`, or
+  // whatever is listed in `quickParallelTags`) directly below Primary Tag in
+  // Stash's Create / Edit Marker form, with a live <canvas> preview of the
+  // combined position icon. Stays invisible if none of those tags exist.
+
+  let quickBarTagCache = null; // Promise<{ quickTags: Tag[], byName: Map<lower, Tag> }>
+
+  function parseQuickTagSpec(raw) {
+    const text = raw && raw.trim() ? raw.trim() : "parallel-acts, POV";
+    if (text === "-") return [];
+    return text.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  }
+
+  function loadQuickBarCatalog() {
+    if (quickBarTagCache) return quickBarTagCache;
+    const spec = parseQuickTagSpec(quickParallelTagsRaw);
+    if (!spec.length) {
+      quickBarTagCache = Promise.resolve({ quickTags: [], byName: new Map() });
+      return quickBarTagCache;
+    }
+    quickBarTagCache = callGQL(`
+      query {
+        findTags(filter: { per_page: -1, sort: "name", direction: "ASC" }) {
+          tags { id name image_path parents { id name } }
+        }
+      }
+    `)
+      .then((data) => {
+        const all = (data.findTags && data.findTags.tags) || [];
+        const byName = new Map();
+        all.forEach((t) => {
+          if (t && t.name) byName.set(t.name.trim().toLowerCase(), t);
+        });
+        const picked = [];
+        const seen = new Set();
+        const add = (t) => {
+          if (!t || seen.has(String(t.id))) return;
+          seen.add(String(t.id));
+          picked.push(t);
+        };
+        // Follow the order in `spec`: if a name is a parent with children, add
+        // its children (sorted); otherwise add the tag itself.
+        spec.forEach((want) => {
+          const children = all.filter((t) =>
+            (t.parents || []).some((p) => (p.name || "").trim().toLowerCase() === want)
+          );
+          if (children.length) {
+            children.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+            children.forEach(add);
+          } else {
+            const direct = byName.get(want);
+            if (direct) add(direct);
+          }
+        });
+        return { quickTags: picked, byName };
+      })
+      .catch(() => ({ quickTags: [], byName: new Map() }));
+    return quickBarTagCache;
+  }
+
+  function ensureQuietSelectStyle() {
+    if (document.getElementById("marker-symbols-quiet-style")) return;
+    const quiet = document.createElement("style");
+    quiet.id = "marker-symbols-quiet-style";
+    quiet.textContent = 'html.marker-symbols-filling [class*="react-select__menu"] { visibility: hidden !important; box-shadow: none !important; }';
+    document.head.appendChild(quiet);
+  }
+
+  function formSelects(form) {
+    const selects = Array.from(form.querySelectorAll('[class*="react-select__control"]')).map((c) => c.parentElement);
+    const multi = (c) => !!c.querySelector('[class*="--is-multi"]');
+    const title = form.querySelector(".select-suggest");
+    const primary = selects.find((c) => c !== title && !multi(c)) || null;
+    const tags = selects.find(multi) || null;
+    return { primary, tags };
+  }
+
+  function readPrimaryName(primary) {
+    if (!primary) return "";
+    const el = primary.querySelector('[class*="single-value"]');
+    return el ? el.textContent.trim() : "";
+  }
+
+  function readMultiTagPills(tagsContainer) {
+    if (!tagsContainer) return [];
+    return Array.from(tagsContainer.querySelectorAll('[class*="multi-value"]')).filter(
+      (el) => !/multi-value__(label|remove)/.test(el.className)
+    );
+  }
+
+  function readMultiTagNames(tagsContainer) {
+    const out = new Set();
+    readMultiTagPills(tagsContainer).forEach((pill) => {
+      const lbl = pill.querySelector('[class*="multi-value__label"]') || pill;
+      const txt = lbl.textContent.trim().toLowerCase();
+      if (txt) out.add(txt);
+    });
+    return out;
+  }
+
+  async function toggleTagInForm(tagsContainer, tagName) {
+    if (!tagsContainer || !tagName) return;
+    const want = tagName.trim().toLowerCase();
+    // If already selected, click its remove × button directly.
+    for (const pill of readMultiTagPills(tagsContainer)) {
+      const lbl = pill.querySelector('[class*="multi-value__label"]') || pill;
+      if (lbl.textContent.trim().toLowerCase() === want) {
+        const rem = pill.querySelector('[class*="multi-value__remove"]');
+        if (rem) {
+          rem.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+          rem.click();
+          return;
+        }
+      }
+    }
+    // Otherwise quietly add it via fillSelect.
+    ensureQuietSelectStyle();
+    document.documentElement.classList.add("marker-symbols-filling");
+    try {
+      await fillSelect(tagsContainer, tagName);
+    } finally {
+      document.documentElement.classList.remove("marker-symbols-filling");
+    }
+  }
+
+  function mountParallelBar(panel) {
+    const form = findStashMarkerForm(panel);
+    if (!form || form.dataset.parallelBarMounted) return;
+    const { primary, tags } = formSelects(form);
+    if (!primary || !tags) return;
+    form.dataset.parallelBarMounted = "1";
+
+    loadQuickBarCatalog().then(({ quickTags, byName }) => {
+      if (!quickTags.length || !form.isConnected) return;
+      if (form.querySelector(".marker-symbols-parallel-bar")) return;
+
+      const bar = document.createElement("div");
+      bar.className = "marker-symbols-parallel-bar";
+      bar.style.cssText = [
+        "display:flex",
+        "align-items:center",
+        "gap:8px",
+        "flex-wrap:wrap",
+        "margin:6px 0 10px 0",
+        "padding:6px 8px",
+        "border-radius:6px",
+        "background:rgba(255,255,255,0.05)",
+        "border:1px solid rgba(255,255,255,0.12)",
+      ].join(";");
+
+      // Live combined icon preview (shown once a primary position with an image is picked).
+      const previewImg = document.createElement("img");
+      previewImg.alt = "Combined preview";
+      previewImg.style.cssText = [
+        "display:none",
+        "width:54px",
+        "height:54px",
+        "object-fit:contain",
+        "background:#fff",
+        "border-radius:4px",
+        "border:1px solid rgba(0,0,0,0.25)",
+        "flex:none",
+      ].join(";");
+      bar.appendChild(previewImg);
+
+      const btnWrap = document.createElement("div");
+      btnWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:5px;align-items:center;flex:1;min-width:0;";
+      bar.appendChild(btnWrap);
+
+      let busy = false;
+      const buttons = quickTags.map((qt) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.quickTag = (qt.name || "").trim().toLowerCase();
+        btn.title = `Toggle ${qt.name}`;
+        btn.style.cssText = [
+          "display:inline-flex",
+          "align-items:center",
+          "gap:4px",
+          "padding:3px 7px",
+          "border-radius:4px",
+          "border:1px solid rgba(255,255,255,0.22)",
+          "background:rgba(255,255,255,0.06)",
+          "color:inherit",
+          "font-size:12px",
+          "line-height:1.2",
+          "cursor:pointer",
+          "user-select:none",
+        ].join(";");
+        if (hasCustomImage(qt)) {
+          const ic = document.createElement("img");
+          ic.src = qt.image_path;
+          ic.alt = "";
+          ic.style.cssText = "width:22px;height:22px;object-fit:contain;background:#fff;border-radius:2px;flex:none;";
+          btn.appendChild(ic);
+        }
+        const lbl = document.createElement("span");
+        lbl.textContent = qt.name;
+        btn.appendChild(lbl);
+        btn.addEventListener("click", async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (busy) return;
+          busy = true;
+          btn.style.opacity = "0.6";
+          try {
+            const cur = formSelects(form);
+            await toggleTagInForm(cur.tags, qt.name);
+          } catch (err) {
+            console.warn("[Marker Symbols] Parallel toggle failed:", err);
+          } finally {
+            busy = false;
+            btn.style.opacity = "";
+            syncBar();
+          }
+        });
+        btnWrap.appendChild(btn);
+        return { btn, tag: qt };
+      });
+
+      let lastPreviewKey = "";
+      function syncBar() {
+        if (!form.isConnected) return;
+        const cur = formSelects(form);
+        const activeNames = readMultiTagNames(cur.tags);
+        const activeKinds = [];
+        buttons.forEach(({ btn, tag }) => {
+          const active = activeNames.has((tag.name || "").trim().toLowerCase());
+          btn.style.borderColor = active ? "#f867a6" : "rgba(255,255,255,0.22)";
+          btn.style.background = active ? "rgba(248,103,166,0.24)" : "rgba(255,255,255,0.06)";
+          btn.style.fontWeight = active ? "600" : "";
+          if (active) {
+            const k = parallelKindOf(tag);
+            if (k && !activeKinds.includes(k)) activeKinds.push(k);
+          }
+        });
+
+        const primName = readPrimaryName(cur.primary);
+        const primTag = primName ? byName.get(primName.toLowerCase()) : null;
+        if (!primTag || !hasCustomImage(primTag)) {
+          previewImg.style.display = "none";
+          lastPreviewKey = "";
+          return;
+        }
+        const pKey = `${primTag.image_path}|${activeKinds.join(",")}`;
+        if (pKey === lastPreviewKey) return;
+        lastPreviewKey = pKey;
+        previewImg.style.display = "block";
+        previewImg.title = activeKinds.length ? `${primTag.name} + ${activeKinds.join(", ")}` : primTag.name;
+        if (combineParallelIcons && activeKinds.length) {
+          previewImg.src = primTag.image_path;
+          renderParallelComposite(primTag.image_path, activeKinds).then((url) => {
+            if (url && previewImg.isConnected && lastPreviewKey === pKey) previewImg.src = url;
+          });
+        } else {
+          previewImg.src = primTag.image_path;
+        }
+      }
+
+      // Place cleanly right after Primary Tag's form row (above Tags).
+      const anchor = primary.closest(".form-group") || primary.closest(".row") || primary;
+      if (anchor && anchor.parentElement) anchor.after(bar);
+      else form.appendChild(bar);
+
+      syncBar();
+      const formObs = new MutationObserver(() => {
+        if (!form.isConnected) {
+          formObs.disconnect();
+          return;
+        }
+        syncBar();
+      });
+      formObs.observe(form, { childList: true, subtree: true, characterData: true });
+    });
   }
 
   function setRowOpen(row, open) {
