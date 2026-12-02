@@ -276,18 +276,20 @@
       ".tag-search-parents { margin-left: 6px; opacity: .6; font-size: .85em; }",
       // Styled by their own classes, not by one on the option: React resets an
       // option's classes when it is hovered or focused.
-      ".tag-search-image, .tag-search-description { display: none; }",
+      ".tag-search-image, .tag-search-image-spacer, .tag-search-description { display: none; }",
       // Large: a grid of tiles — image on top, name, parents and description below.
-      // Every tile has the same fixed height (grid-auto-rows and the tile's
-      // own height): a tile that grew on hover pushed the others out of sight,
-      // and rows squeezed to share the list's height would be a few pixels each.
+      // Rows where at least one tile has an image are 200px tall (tiles without an
+      // image get a 90px spacer so every title in the row lines up horizontally).
+      // Rows where no tile has an image omit the spacer and shrink to 106px.
+      // Keyed on child elements via :has() because React resets option classes on hover/focus.
       `${large_} ${LIST} { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));` +
-        " grid-auto-rows: 200px; gap: 6px; padding: 6px !important; align-content: start; }",
+        " grid-auto-rows: auto; gap: 6px; padding: 6px !important; align-content: start; }",
       `${large_} ${OPTION} { display: block !important; padding: 6px !important; border-radius: 4px; overflow: hidden;` +
         " white-space: normal !important; word-break: normal; overflow-wrap: break-word;" +
-        " font-size: 0.88em; line-height: 1.25; height: 200px !important; max-height: 200px !important;" +
+        " font-size: 0.88em; line-height: 1.25; height: 106px !important; max-height: 106px !important;" +
         " min-height: 0 !important; box-sizing: border-box;" +
         " background-color: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); }",
+      `${large_} ${OPTION}:has(> .tag-search-image, > .tag-search-image-spacer) { height: 200px !important; max-height: 200px !important; }`,
       // Inside a narrow tile, flow the tag name and any alias inline so a long
       // alias can never squeeze the tag name into a 1-character flex column.
       `${large_} ${OPTION} > .react-select-image-option { display: inline !important; white-space: normal !important; }`,
@@ -298,10 +300,14 @@
       `.${LARGE_CLASS} .${MENU_CLASS} .${SWITCH_CLASS} { background-color: rgba(0,0,0,.2); }`,
       // Hovering or focusing a tile never changes its size: whatever Stash
       // shows on hover (full image, whole description) stays inside the tile.
-      `${large_} ${OPTION}:hover, ${large_} ${OPTION}[class*="--is-focused"] { height: 200px !important; max-height: 200px !important; overflow: hidden !important; }`,
+      `${large_} ${OPTION}:hover, ${large_} ${OPTION}[class*="--is-focused"] { height: 106px !important; max-height: 106px !important; overflow: hidden !important; }`,
+      `${large_} ${OPTION}:has(> .tag-search-image, > .tag-search-image-spacer):hover,` +
+        ` ${large_} ${OPTION}:has(> .tag-search-image, > .tag-search-image-spacer)[class*="--is-focused"] { height: 200px !important; max-height: 200px !important; overflow: hidden !important; }`,
       `${large_} ${OPTION} img:not(.tag-search-image) { max-height: 90px !important; max-width: 100% !important; }`,
       `${large_} ${OPTION} > .tag-search-image { display: block; width: 100%; height: 90px; min-height: 90px;` +
         " object-fit: contain; background: #fff; margin-bottom: 4px; border-radius: 3px; }",
+      `${large_} ${OPTION} > .tag-search-image-spacer { display: block; width: 100%; height: 90px; min-height: 90px;` +
+        " margin-bottom: 4px; border-radius: 3px; background: rgba(255,255,255,.03); }",
       `${large_} ${OPTION} > .tag-search-description { display: -webkit-box; margin-top: 2px; font-size: 0.75em;` +
         " opacity: 0.75; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }",
     ].join("\n");
@@ -313,6 +319,7 @@
       root.classList.toggle(LARGE_CLASS, on);
       document.querySelectorAll(`.${SWITCH_CLASS} button`).forEach(labelSwitch);
       showQuery();
+      if (large) requestAnimationFrame(() => decorate());
     };
     const labelSwitch = (button) => {
       button.textContent = large ? "⤡ Smaller" : "⤢ Larger, with images";
@@ -388,7 +395,7 @@
           const key = `${name}|${generation}`;
           if (option.dataset.tagSearchFor === key) return;
           option.dataset.tagSearchFor = key;
-          option.querySelectorAll(":scope > .tag-search-image, :scope > .tag-search-description, :scope > .tag-search-parents")
+          option.querySelectorAll(":scope > .tag-search-image, :scope > .tag-search-image-spacer, :scope > .tag-search-description, :scope > .tag-search-parents")
             .forEach((n) => n.remove());
           option.classList.remove("tag-search-extra");
           const tag = tagFor(name);
@@ -419,8 +426,36 @@
             option.appendChild(d);
           }
         });
+        // Per-row alignment in large mode: if any tile in a grid row has an
+        // image, give image-less tiles in that row a 90px spacer so all titles
+        // in the row align horizontally; if no tile in the row has an image,
+        // omit spacers so the whole row stays compact (106px).
+        if (large) {
+          const optArr = Array.from(options);
+          const cols = Math.max(1, getComputedStyle(list).gridTemplateColumns.split(" ").filter(Boolean).length);
+          for (let i = 0; i < optArr.length; i += cols) {
+            const row = optArr.slice(i, i + cols);
+            const rowHasImg = row.some((o) => !!o.querySelector(":scope > .tag-search-image"));
+            row.forEach((o) => {
+              const hasImg = !!o.querySelector(":scope > .tag-search-image");
+              const spacer = o.querySelector(":scope > .tag-search-image-spacer");
+              if (rowHasImg && !hasImg) {
+                if (!spacer) {
+                  const sp = document.createElement("div");
+                  sp.className = "tag-search-image-spacer";
+                  o.insertBefore(sp, o.firstChild);
+                }
+              } else if (spacer) {
+                spacer.remove();
+              }
+            });
+          }
+        }
       });
     };
+    window.addEventListener("resize", () => {
+      if (large) requestAnimationFrame(decorate);
+    });
     let pending = false;
     new MutationObserver(() => {
       if (pending) return;
