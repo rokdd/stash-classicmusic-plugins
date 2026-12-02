@@ -1,6 +1,6 @@
 name: Marker Improvements
 description: "Shows every one of a scene marker's tags that has an image, mounted directly inside Stash's own colored marker indicator on the video's seek bar, so it shows and hides right along with that indicator. Click an icon to jump to that marker."
-version: 0.0.45
+version: 0.0.46
 url: https://github.com/rokdd/stash-classicmusic-plugins/tree/main/plugins/marker-improvements-plugin
 ui:
   javascript:
@@ -33,4 +33,12 @@ settings:
   editMarkerOnClick:
     displayName: Click on a marker opens the edit marker dialog
     description: "Clicking a marker's icon, or its colored range on the seek bar, jumps to it and opens Stash's edit marker dialog. Switch off to only jump to the marker."
+    type: BOOLEAN
+  disableParallelCombine:
+    displayName: Don't combine parallel-act tags into the position icon
+    description: "Off (default): when a marker has a position pictogram plus parallel-act tags (+blowjob, +handjob, +rimming, +pussy-licking, +facesitting-him, +facesitting-her), draws them onto the position icon live on a canvas. On: leaves the position icon untouched."
+    type: BOOLEAN
+  hideCombinedParallelIcons:
+    displayName: Hide separate parallel-act icons when combined
+    description: "Off (default): shows both the combined position icon and the separate +tag icon(s) in the seek-bar bubble and marker list. On: hides the separate +tag icons when they are already drawn onto the position icon."
     type: BOOLEAN

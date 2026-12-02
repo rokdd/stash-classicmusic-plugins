@@ -44,6 +44,13 @@
 
   // -- settings -------------------------------------------------------------------
 
+  let hiddenParents = ["stashdb-expand"];
+  function parseHiddenParents(raw) {
+    const text = (raw == null || raw === "") ? "stashdb-expand" : String(raw).trim();
+    if (!text || text === "-") return [];
+    return text.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  }
+
   let settings = null;
   function loadSettings() {
     if (!settings) {
@@ -58,6 +65,7 @@
         .catch(() => ({}))
         .then((s) => {
           handling = s.plainTagSearch !== true;
+          hiddenParents = parseHiddenParents(s.hideTagsUnder);
           return s;
         });
     }
@@ -131,6 +139,7 @@
     const words = q.toLowerCase().split(/\s+/).filter(Boolean);
     const scored = [];
     entries.forEach((e) => {
+      if (hiddenParents.length && (hiddenParents.includes(e.name) || hiddenParents.some((hp) => e.ancestorNames.includes(hp)))) return;
       if (filters.some((f) => f(e.tag, e.ancestors, e.ancestorNames) === false)) return;
       const all = `${e.name} ${e.aliases} ${e.rest}`;
       if (!words.every((w) => all.includes(w))) return;
