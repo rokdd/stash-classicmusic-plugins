@@ -1822,7 +1822,7 @@
     }
     quickBarTagCache = callGQL(`
       query {
-        findTags(filter: { per_page: -1, sort: "name", direction: "ASC" }) {
+        findTags(filter: { per_page: -1, sort: "name", direction: ASC }) {
           tags { id name image_path parents { id name } }
         }
       }
@@ -1858,7 +1858,11 @@
         quickBarCatalogData = { quickTags: picked, byName };
         return quickBarCatalogData;
       })
-      .catch(() => ({ quickTags: [], byName: new Map() }));
+      .catch((err) => {
+        console.warn("[Marker Symbols] Quick modifier catalog failed:", err);
+        quickBarTagCache = null;
+        return { quickTags: [], byName: new Map() };
+      });
     return quickBarTagCache;
   }
 
