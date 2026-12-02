@@ -272,7 +272,7 @@
       `.${SWITCH_CLASS} button:hover { opacity: 1; text-decoration: underline; }`,
       // Parent tags right after the name, greyed out — always. Stash makes
       // the name a flex block; inline, the parents stay on its line.
-      `.${MENU_CLASS} ${OPTION} > .react-select-image-option { display: inline-flex !important; }`,
+      `.${MENU_CLASS} ${OPTION} > .react-select-image-option { display: inline-flex !important; flex-wrap: wrap; align-items: baseline; gap: 0 4px; max-width: 100%; }`,
       ".tag-search-parents { margin-left: 6px; opacity: .6; font-size: .85em; }",
       // Styled by their own classes, not by one on the option: React resets an
       // option's classes when it is hovered or focused.
@@ -284,9 +284,16 @@
       `${large_} ${LIST} { display: grid !important; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr));` +
         " grid-auto-rows: 200px; gap: 6px; padding: 6px !important; align-content: start; }",
       `${large_} ${OPTION} { display: block !important; padding: 6px !important; border-radius: 4px; overflow: hidden;` +
-        " white-space: normal !important; word-break: break-word; height: 200px !important; max-height: 200px !important;" +
+        " white-space: normal !important; word-break: normal; overflow-wrap: break-word;" +
+        " font-size: 0.88em; line-height: 1.25; height: 200px !important; max-height: 200px !important;" +
         " min-height: 0 !important; box-sizing: border-box;" +
         " background-color: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); }",
+      // Inside a narrow tile, flow the tag name and any alias inline so a long
+      // alias can never squeeze the tag name into a 1-character flex column.
+      `${large_} ${OPTION} > .react-select-image-option { display: inline !important; white-space: normal !important; }`,
+      `${large_} ${OPTION} > .react-select-image-option > * { display: inline !important; white-space: normal !important; }`,
+      `${large_} ${OPTION} > .react-select-image-option > :first-child { font-weight: 600; }`,
+      `${large_} ${OPTION} > .react-select-image-option > :not(:first-child) { font-weight: 400; opacity: .75; font-size: .9em; margin-left: 4px; }`,
       `${large_} ${OPTION}[class*="--is-focused"] { background-color: rgba(138,155,168,.3) !important; border-color: rgba(255,255,255,.35); }`,
       `.${LARGE_CLASS} .${MENU_CLASS} .${SWITCH_CLASS} { background-color: rgba(0,0,0,.2); }`,
       // Hovering or focusing a tile never changes its size: whatever Stash
