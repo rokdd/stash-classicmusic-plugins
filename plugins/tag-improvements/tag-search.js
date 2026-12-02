@@ -290,12 +290,14 @@
         " min-height: 0 !important; box-sizing: border-box;" +
         " background-color: rgba(255,255,255,.05); border: 1px solid rgba(255,255,255,.08); }",
       `${large_} ${OPTION}:has(> .tag-search-image, > .tag-search-image-spacer) { height: 200px !important; max-height: 200px !important; }`,
-      // Inside a narrow tile, flow the tag name and any alias inline so a long
-      // alias can never squeeze the tag name into a 1-character flex column.
-      `${large_} ${OPTION} > .react-select-image-option { display: inline !important; white-space: normal !important; }`,
-      `${large_} ${OPTION} > .react-select-image-option > * { display: inline !important; white-space: normal !important; }`,
-      `${large_} ${OPTION} > .react-select-image-option > :first-child { font-weight: 600; }`,
-      `${large_} ${OPTION} > .react-select-image-option > :not(:first-child) { font-weight: 400; opacity: .75; font-size: .9em; margin-left: 4px; }`,
+      // Inside a narrow tile, flatten ALL Stash-rendered wrappers/spans/aliases
+      // to inline normal-wrapping text so no flex/nowrap container can split
+      // the tag name and alias into side-by-side columns or clip the alias.
+      `${large_} ${OPTION} :not(.tag-search-image):not(.tag-search-image-spacer):not(.tag-search-description):not(.tag-search-parents):not(img)` +
+        " { display: inline !important; white-space: normal !important; overflow-wrap: break-word !important;" +
+        " word-break: normal !important; max-width: 100% !important; float: none !important; }",
+      `${large_} ${OPTION} b, ${large_} ${OPTION} strong, ${large_} ${OPTION} [class*="alias"]` +
+        " { font-weight: 400 !important; opacity: .75; font-size: .9em; margin-left: 4px; }",
       `${large_} ${OPTION}[class*="--is-focused"] { background-color: rgba(138,155,168,.3) !important; border-color: rgba(255,255,255,.35); }`,
       `.${LARGE_CLASS} .${MENU_CLASS} .${SWITCH_CLASS} { background-color: rgba(0,0,0,.2); }`,
       // Hovering or focusing a tile never changes its size: whatever Stash
