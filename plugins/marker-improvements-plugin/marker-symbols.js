@@ -1112,6 +1112,14 @@
     hideCombinedModifiers = settings.hideCombinedModifiers === true;
     quickModifierTagsRaw = settings.quickModifierTags != null ? String(settings.quickModifierTags) : "";
     quickBarTagCache = null;
+    quickBarCatalogData = null;
+    quickBarHasTags = false;
+    loadQuickBarCatalog().then(() => {
+      try {
+        mountAllQuickModifierBars();
+        syncPrimaryQuickMenu();
+      } catch (e) { /* never throw into Stash */ }
+    });
     tagAncestorNames = new Map();
     if (settings.styleParentTags && (tagStyles.size || bubbleStyles.size)) {
       try {
@@ -1242,23 +1250,42 @@
 
   const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+  // Extracts a tag option's own name, ignoring icons/parents/descriptions added
+  // by Tag Improvements or Marker Improvements and any trailing alias span.
+  function extractOptionName(option) {
+    if (!option) return "";
+    const named = option.querySelector(".react-select-image-option > span:first-child");
+    if (named) return named.textContent.trim();
+    let text = "";
+    option.childNodes.forEach((n) => {
+      if (n.nodeType === 1 && /tag-search-|marker-symbols-parents|\balias\b/.test(n.className || "")) return;
+      text += n.textContent;
+    });
+    return text.trim();
+  }
+
   // Types `text` into a react-select of Stash's form and picks the option
   // that is that tag / title (a tag option's own name comes first in it,
   // followed by its parent tags). Resolves when picked, false if none came.
   async function fillSelect(container, text, createOk) {
     const input = container && container.querySelector("input");
     if (!input || !text) return false;
+    if (document.activeElement && document.activeElement !== input && typeof document.activeElement.blur === "function") {
+      document.activeElement.blur();
+      await sleep(30);
+    }
     input.focus();
+    const tracker = input._valueTracker;
+    if (tracker) tracker.setValue("");
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input, text);
     input.dispatchEvent(new Event("input", { bubbles: true }));
     const want = text.trim().toLowerCase();
-    const nameOf = (o) => {
-      const named = o.querySelector(".react-select-image-option > span:first-child");
-      return (named ? named.textContent : o.firstChild ? o.firstChild.textContent : o.textContent).trim().toLowerCase();
-    };
+    const nameOf = (o) => extractOptionName(o).toLowerCase();
     for (let tries = 0; tries < 30; tries++) {
       await sleep(100);
-      const options = Array.from(document.querySelectorAll('[class*="react-select__option"]'));
+      const localMenu = container.querySelector('[class*="react-select__menu"]');
+      const scope = localMenu || document;
+      const options = Array.from(scope.querySelectorAll('[class*="react-select__option"]'));
       const wanted = options.find((o) => nameOf(o) === want) ||
         (createOk && options.find((o) => /^create\b/i.test(o.textContent.trim()) && o.textContent.toLowerCase().includes(want)));
       if (wanted) {
@@ -1739,9 +1766,10 @@
         placeTimeline(panel, view);
         hideStashMarkerList(panel);
       }
-      if (panel) {
-        try { mountQuickModifierBar(panel); } catch (e) { /* never throw into Stash */ }
-      }
+      try {
+        mountAllQuickModifierBars();
+        syncPrimaryQuickMenu();
+      } catch (e) { /* never throw into Stash */ }
     }, 200);
   }).observe(document.body, { childList: true, subtree: true });
 
@@ -1776,6 +1804,7 @@
   // combined icon when an overlay renderer is registered. Invisible when empty.
 
   let quickBarTagCache = null; // Promise<{ quickTags: Tag[], byName: Map<lower, Tag> }>
+  let quickBarCatalogData = null; // Last resolved { quickTags, byName }
   let quickBarHasTags = false;
 
   function parseQuickTagSpec(raw) {
@@ -1826,7 +1855,8 @@
           }
         });
         quickBarHasTags = picked.length > 0;
-        return { quickTags: picked, byName };
+        quickBarCatalogData = { quickTags: picked, byName };
+        return quickBarCatalogData;
       })
       .catch(() => ({ quickTags: [], byName: new Map() }));
     return quickBarTagCache;
@@ -1897,12 +1927,35 @@
     }
   }
 
-  function mountQuickModifierBar(panel) {
-    const form = findStashMarkerForm(panel);
-    if (!form || form.dataset.quickBarMounted) return;
+  function allOpenMarkerForms() {
+    const out = [];
+    const seen = new Set();
+    const add = (f) => {
+      if (!f || seen.has(f) || !f.isConnected) return;
+      if (!f.querySelector('[class*="react-select__control"]')) return;
+      seen.add(f);
+      out.push(f);
+    };
+    const panel = findMarkersPanel();
+    if (panel) {
+      add(findStashMarkerForm(panel));
+      panel.querySelectorAll(".marker-symbols-accordion form").forEach(add);
+    }
+    if (movedForm && movedForm.form) add(movedForm.form);
+    return out;
+  }
+
+  function mountAllQuickModifierBars() {
+    allOpenMarkerForms().forEach((form) => mountQuickModifierBarForForm(form));
+  }
+
+  function mountQuickModifierBarForForm(form) {
+    if (!form || form.querySelector(".marker-symbols-quick-bar")) return;
+    if (!parseQuickTagSpec(quickModifierTagsRaw).length) return;
     const { primary, tags } = formSelects(form);
     if (!primary || !tags) return;
-    form.dataset.quickBarMounted = "1";
+    if (form.dataset.quickBarLoading === quickModifierTagsRaw) return;
+    form.dataset.quickBarLoading = quickModifierTagsRaw;
 
     loadQuickBarCatalog().then(({ quickTags, byName }) => {
       if (!quickTags.length || !form.isConnected) return;
@@ -2089,6 +2142,7 @@
     movedForm = { form, placeholder, holder, row };
     setRowOpen(row, true);
     scrollToTop(row);
+    try { mountQuickModifierBarForForm(form); } catch (e) { /* never throw into Stash */ }
   }
 
   // Asks for the form to open under `marker`'s row, if the timeline view
@@ -2628,105 +2682,205 @@
     return new Response(JSON.stringify(json), { status: response.status, statusText: response.statusText, headers: response.headers });
   }
 
-  // -- Primary Tag quick-modifier mode -----------------------------------------
+  // -- Primary Tag quick-modifier picker ---------------------------------------
   // When Primary Tag in the marker form ALREADY has a tag selected and the user
-  // hasn't cleared it or typed a replacement search yet, focusing Primary Tag
-  // shows ONLY the configured quick modifier tags (e.g. Accompaniment, Encore).
-  // Picking one toggles it in the secondary Tags field (leaving Primary Tag
-  // untouched). Clearing Primary Tag (Backspace / ×) or typing any text
-  // immediately restores the full tag list so you can change Primary Tag.
+  // hasn't cleared it or typed a search yet, opening Primary Tag renders a
+  // dedicated quick-modifier panel right inside Primary Tag's dropdown showing
+  // ONLY the tags configured in `quickModifierTags` (e.g. Accompaniment,
+  // Encore). Clicking a modifier toggles it in the secondary Tags field without
+  // overwriting Primary Tag. Typing any text, clearing Primary Tag, or clicking
+  // "All primary tags" immediately reveals the full tag list so you can change
+  // Primary Tag.
 
-  function primaryQuickModifierMode() {
-    if (!quickBarHasTags) return null;
-    if (document.documentElement.classList.contains("marker-symbols-filling")) return null;
-    const active = document.activeElement;
-    if (!active || !active.closest) return null;
-    const form = active.closest("form");
-    const panel = findMarkersPanel();
-    if (!form || !((panel && panel.contains(form)) || (movedForm && movedForm.form === form))) return null;
-    const { primary, tags } = formSelects(form);
-    if (!primary || !tags || !primary.contains(active)) return null;
-    const primName = readPrimaryName(primary);
-    if (!primName) return null;
-    const typed = active.tagName === "INPUT" ? (active.value || "").trim() : "";
-    if (typed) return null;
-    const spec = parseQuickTagSpec(quickModifierTagsRaw);
-    if (!spec.length) return null;
-    return { form, primary, tags, primName, spec };
-  }
-
-  function matchesQuickSpec(tag, ancestorNames, spec) {
-    const name = ((tag && tag.name) || "").trim().toLowerCase();
-    return spec.some((want) => name === want || (ancestorNames || []).includes(want));
-  }
-
-  function optionTagName(option) {
-    const named = option.querySelector(".react-select-image-option > span:first-child");
-    if (named) return named.textContent.trim();
-    let text = "";
-    option.childNodes.forEach((n) => {
-      if (n.nodeType === 1 && /tag-search-|marker-symbols-parents/.test(n.className || "")) return;
-      text += n.textContent;
-    });
-    return text.trim();
-  }
-
-  // Intercept mouse/Enter selection on the Primary Tag dropdown while in
-  // quick-modifier mode so picking a modifier toggles it in secondary Tags instead of
-  // overwriting Primary Tag.
+  let forceFullPrimary = false;
   let quickPickBusy = false;
-  async function handlePrimaryQuickPick(option, info) {
-    if (quickPickBusy) return;
-    const pickedName = optionTagName(option);
-    if (!pickedName) return;
-    quickPickBusy = true;
-    try {
-      const primInput = info.primary.querySelector("input");
-      if (primInput) primInput.blur();
-      await toggleTagInForm(info.tags, pickedName);
-    } catch (err) {
-      console.warn("[Marker Symbols] Primary quick-modifier pick failed:", err);
-    } finally {
-      quickPickBusy = false;
+
+  function ensureQuickMenuStyle() {
+    if (document.getElementById("marker-symbols-quick-menu-style")) return;
+    const st = document.createElement("style");
+    st.id = "marker-symbols-quick-menu-style";
+    st.textContent = [
+      '.marker-symbols-quick-menu > [class*="react-select__menu-list"],',
+      '.marker-symbols-quick-menu > .tag-search-switch { display: none !important; }',
+      '.marker-symbols-quick-panel { display: flex; flex-direction: column; min-height: 0; flex: 1 1 auto; color: #f5f8fa; }',
+      '.marker-symbols-quick-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px; font-size: 0.8em;' +
+        ' border-bottom: 1px solid rgba(128,128,128,.3); background: rgba(0,0,0,.2); }',
+      '.marker-symbols-quick-head span { opacity: .82; flex: 1; min-width: 0; }',
+      '.marker-symbols-quick-head button { background: none; border: 1px solid rgba(255,255,255,.28); border-radius: 4px;' +
+        ' padding: 2px 7px; color: inherit; cursor: pointer; font-size: 0.95em; flex: none; }',
+      '.marker-symbols-quick-head button:hover { background: rgba(255,255,255,.12); }',
+      '.marker-symbols-quick-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(140px, 1fr));' +
+        ' gap: 6px; padding: 8px; overflow-y: auto; max-height: 320px; align-content: start; }',
+      'html.tag-search-large .marker-symbols-quick-grid { max-height: none; flex: 1 1 auto;' +
+        ' grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); }',
+      '.marker-symbols-quick-tile { display: flex; flex-direction: column; align-items: center; justify-content: flex-start;' +
+        ' gap: 5px; padding: 8px 6px; border-radius: 5px; border: 1px solid rgba(255,255,255,.16);' +
+        ' background: rgba(255,255,255,.06); color: inherit; cursor: pointer; text-align: center; font-size: 0.88em;' +
+        ' line-height: 1.2; position: relative; }',
+      '.marker-symbols-quick-tile:hover { background: rgba(138,155,168,.28); border-color: rgba(255,255,255,.4); }',
+      '.marker-symbols-quick-tile.is-active { border-color: #f867a6; background: rgba(248,103,166,.22); font-weight: 600; }',
+      '.marker-symbols-quick-tile img { width: 100%; height: 68px; object-fit: contain; background: #fff; border-radius: 3px; }',
+      'html.tag-search-large .marker-symbols-quick-tile img { height: 90px; }',
+      '.marker-symbols-quick-badge { position: absolute; top: 4px; right: 6px; font-size: 0.85em; color: #f867a6; }',
+    ].join("\n");
+    document.head.appendChild(st);
+  }
+
+  function clearQuickMenu(menu) {
+    if (!menu) return;
+    menu.classList.remove("marker-symbols-quick-menu");
+    const existing = menu.querySelector(":scope > .marker-symbols-quick-panel");
+    if (existing) existing.remove();
+  }
+
+  function syncPrimaryQuickMenu() {
+    const forms = allOpenMarkerForms();
+    let anyOpenPrimaryMenu = false;
+
+    forms.forEach((form) => {
+      const { primary, tags } = formSelects(form);
+      if (!primary || !tags) return;
+      const menu = primary.querySelector('[class*="react-select__menu"]');
+      if (!menu) return;
+      anyOpenPrimaryMenu = true;
+
+      const primName = readPrimaryName(primary);
+      const inp = primary.querySelector("input");
+      const typed = inp ? (inp.value || "").trim() : "";
+      const catalog = quickBarCatalogData;
+      const shouldShow =
+        !forceFullPrimary &&
+        !document.documentElement.classList.contains("marker-symbols-filling") &&
+        !!primName &&
+        !typed &&
+        !!(catalog && catalog.quickTags && catalog.quickTags.length);
+
+      if (!shouldShow) {
+        clearQuickMenu(menu);
+        return;
+      }
+
+      ensureQuickMenuStyle();
+      menu.classList.add("marker-symbols-quick-menu");
+
+      const activeNames = readMultiTagNames(tags);
+      let panel = menu.querySelector(":scope > .marker-symbols-quick-panel");
+      if (!panel) {
+        panel = document.createElement("div");
+        panel.className = "marker-symbols-quick-panel";
+
+        const head = document.createElement("div");
+        head.className = "marker-symbols-quick-head";
+        const hint = document.createElement("span");
+        hint.textContent = "Quick modifiers — type or clear Primary Tag to change it";
+        head.appendChild(hint);
+
+        const fullBtn = document.createElement("button");
+        fullBtn.type = "button";
+        fullBtn.textContent = "All primary tags";
+        fullBtn.addEventListener("mousedown", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+        });
+        fullBtn.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          forceFullPrimary = true;
+          clearQuickMenu(menu);
+        });
+        head.appendChild(fullBtn);
+        panel.appendChild(head);
+
+        const grid = document.createElement("div");
+        grid.className = "marker-symbols-quick-grid";
+        catalog.quickTags.forEach((qt) => {
+          const tile = document.createElement("button");
+          tile.type = "button";
+          tile.className = "marker-symbols-quick-tile";
+          tile.dataset.quickTag = (qt.name || "").trim().toLowerCase();
+          tile.title = `Toggle ${qt.name}`;
+          if (hasCustomImage(qt)) {
+            const img = document.createElement("img");
+            img.src = qt.image_path;
+            img.alt = "";
+            tile.appendChild(img);
+          }
+          const lbl = document.createElement("span");
+          lbl.textContent = qt.name;
+          tile.appendChild(lbl);
+          const badge = document.createElement("span");
+          badge.className = "marker-symbols-quick-badge";
+          tile.appendChild(badge);
+
+          // Prevent mousedown from blurring Primary Tag prematurely; perform
+          // the toggle on click (after mouseup) so nothing blurs Tags mid-fill.
+          tile.addEventListener("mousedown", (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+          });
+          tile.addEventListener("click", async (e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (quickPickBusy) return;
+            quickPickBusy = true;
+            tile.style.opacity = "0.6";
+            try {
+              const cur = formSelects(form);
+              const pInp = cur.primary && cur.primary.querySelector("input");
+              if (pInp) pInp.blur();
+              await toggleTagInForm(cur.tags, qt.name);
+            } catch (err) {
+              console.warn("[Marker Symbols] Primary quick-modifier pick failed:", err);
+            } finally {
+              quickPickBusy = false;
+              tile.style.opacity = "";
+            }
+          });
+          grid.appendChild(tile);
+        });
+        panel.appendChild(grid);
+        menu.insertBefore(panel, menu.firstChild);
+      }
+
+      panel.querySelectorAll(".marker-symbols-quick-tile").forEach((tile) => {
+        const isActive = activeNames.has(tile.dataset.quickTag || "");
+        tile.classList.toggle("is-active", isActive);
+        const badge = tile.querySelector(".marker-symbols-quick-badge");
+        if (badge) badge.textContent = isActive ? "✓" : "";
+      });
+    });
+
+    if (!anyOpenPrimaryMenu) {
+      forceFullPrimary = false;
     }
   }
 
-  document.addEventListener("mousedown", (e) => {
-    try {
-      const option = e.target && e.target.closest && e.target.closest('[class*="react-select__option"]');
-      if (!option) return;
-      const info = primaryQuickModifierMode();
-      if (!info) return;
-      // Only intercept if this menu belongs to the Primary Tag select.
-      const menu = option.closest('[class*="react-select__menu"]');
-      if (!menu) return;
-      e.preventDefault();
-      e.stopPropagation();
-      handlePrimaryQuickPick(option, info);
-    } catch (err) { /* never throw into Stash */ }
-  }, true);
+  let quickMenuPending = false;
+  function scheduleQuickMenuSync() {
+    if (quickMenuPending) return;
+    quickMenuPending = true;
+    requestAnimationFrame(() => {
+      quickMenuPending = false;
+      try { syncPrimaryQuickMenu(); } catch (e) { /* never throw into Stash */ }
+    });
+  }
 
+  new MutationObserver(scheduleQuickMenuSync).observe(document.body, { childList: true, subtree: true });
+  document.addEventListener("input", scheduleQuickMenuSync, true);
+  document.addEventListener("focusin", scheduleQuickMenuSync, true);
   document.addEventListener("keydown", (e) => {
     try {
-      const info = primaryQuickModifierMode();
-      if (!info) return;
       if (e.key === "Enter") {
-        const focused = document.querySelector('[class*="react-select__option--is-focused"]');
-        if (!focused) return;
-        e.preventDefault();
-        e.stopPropagation();
-        handlePrimaryQuickPick(focused, info);
+        const active = document.activeElement;
+        const primaryMenu = active && active.closest && active.closest('[class*="react-select"]') &&
+          active.closest('[class*="react-select"]').querySelector(".marker-symbols-quick-menu");
+        if (primaryMenu) {
+          // Don't let Enter pick a hidden option underneath the quick-modifier panel.
+          e.preventDefault();
+          e.stopPropagation();
+        }
       } else if (e.key === "Backspace" || e.key === "Delete") {
-        // After react-select clears the primary tag, re-trigger search so the
-        // full tag list appears immediately without needing a keystroke.
-        const prim = info.primary;
-        setTimeout(() => {
-          if (readPrimaryName(prim)) return;
-          const inp = prim.querySelector("input");
-          if (inp && document.activeElement === inp) {
-            inp.dispatchEvent(new Event("input", { bubbles: true }));
-          }
-        }, 60);
+        setTimeout(scheduleQuickMenuSync, 30);
       }
     } catch (err) { /* never throw into Stash */ }
   }, true);
@@ -2738,10 +2892,6 @@
     registerWithTagImprovements.done = true;
     window.TagImprovementsSearch.addFilter((tag, ancestorIds, ancestorNames) => {
       if (!markerFormHasFocus()) return true;
-      const pInfo = primaryQuickModifierMode();
-      if (pInfo) {
-        return matchesQuickSpec(tag, ancestorNames, pInfo.spec);
-      }
       const only = markerTagsOnlyUnder.map((n) => n.toLowerCase());
       const not = markerTagsNotUnder.map((n) => n.toLowerCase());
       if (only.length && !ancestorNames.some((n) => only.includes(n))) return false;
