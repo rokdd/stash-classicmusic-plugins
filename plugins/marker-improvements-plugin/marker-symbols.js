@@ -225,6 +225,11 @@
   let markerTagsNotUnder = [];
   // The "Also show Stash's own marker list" setting.
   let showStashMarkerList = false;
+  // Icon overlay combiner and marker-form quick-modifier settings.
+  let combineModifierIcons = true;
+  let hideCombinedModifiers = false;
+  // Comma-separated tag or parent-tag names (e.g. "Accompaniment, Encore"). Empty: off.
+  let quickModifierTagsRaw = "";
   // With the "Custom styles also match parent tags" setting on: tag id →
   // lowercased names of every tag above it in the hierarchy (parents,
   // their parents, …). Empty with the setting off.
@@ -285,10 +290,77 @@
     return result;
   }
 
+  // -- generic icon overlay extension API -------------------------------------
+  // Companion plugins can register custom <canvas> overlay renderers via:
+  //   window.MarkerImprovements.registerOverlay(tagNames, renderFn)
+  // where `tagNames` is an array of lowercased tag names (e.g. ["soloist",
+  // "encore"]) and `renderFn(baseImagePath, activeTagNames)` returns a Promise
+  // resolving to a data URL (or null to leave the base icon unchanged).
+
+  const overlayEntries = []; // { names: Set<string>, render: fn }
+  const overlayCompositeCache = new Map();
+
+  window.MarkerImprovements = Object.assign(window.MarkerImprovements || {}, {
+    registerOverlay(tagNames, renderFn) {
+      if (!Array.isArray(tagNames) || typeof renderFn !== "function") return;
+      const names = new Set(tagNames.map((n) => String(n).trim().toLowerCase()).filter(Boolean));
+      if (!names.size) return;
+      overlayEntries.push({ names, render: renderFn });
+      overlayCompositeCache.clear();
+    },
+  });
+
+  function isOverlayTag(tag) {
+    if (!tag || !tag.name) return false;
+    const name = tag.name.trim().toLowerCase();
+    return overlayEntries.some((e) => e.names.has(name));
+  }
+
+  function overlayTagsOnMarker(marker) {
+    const out = [];
+    const seen = new Set();
+    dedupedTags(marker).forEach((t) => {
+      if (marker.primary_tag && String(t.id) === String(marker.primary_tag.id)) return;
+      if (isOverlayTag(t)) {
+        const name = t.name.trim().toLowerCase();
+        if (!seen.has(name)) {
+          seen.add(name);
+          out.push(name);
+        }
+      }
+    });
+    return out;
+  }
+
+  function renderOverlayComposite(imagePath, activeTagNames) {
+    if (!overlayEntries.length || !activeTagNames.length) return Promise.resolve(null);
+    const key = `${imagePath}|${activeTagNames.join(",")}`;
+    if (overlayCompositeCache.has(key)) return overlayCompositeCache.get(key);
+    const entry = overlayEntries.find((e) => activeTagNames.some((n) => e.names.has(n)));
+    if (!entry) return Promise.resolve(null);
+    const promise = Promise.resolve()
+      .then(() => entry.render(imagePath, activeTagNames))
+      .catch(() => null);
+    overlayCompositeCache.set(key, promise);
+    return promise;
+  }
+
+  function applyOverlayComposite(img, marker, tag, overlayNames) {
+    if (!combineModifierIcons || !overlayNames.length) return;
+    if (!marker.primary_tag || String(tag.id) !== String(marker.primary_tag.id)) return;
+    renderOverlayComposite(tag.image_path, overlayNames).then((dataUrl) => {
+      if (dataUrl && img.isConnected) img.src = dataUrl;
+    });
+  }
+
   function tagsWithImages(marker) {
     const seenPaths = new Set();
+    const overlays = combineModifierIcons && hideCombinedModifiers && marker.primary_tag && hasCustomImage(marker.primary_tag)
+      ? overlayTagsOnMarker(marker)
+      : [];
     return dedupedTags(marker).filter((tag) => {
       if (!hasCustomImage(tag) || seenPaths.has(tag.image_path)) return false;
+      if (overlays.length && String(tag.id) !== String(marker.primary_tag.id) && isOverlayTag(tag)) return false;
       seenPaths.add(tag.image_path);
       return true;
     });
@@ -424,6 +496,7 @@
       if (editOnClick) openMarkerEditor(marker);
     };
 
+    const overlayNames = preview ? [] : overlayTagsOnMarker(marker);
     tags.forEach((tag) => {
       const label = preview ? tag.name || "" : tag.name ? `${baseLabel} (${tag.name})` : baseLabel;
       const img = document.createElement("img");
@@ -455,6 +528,7 @@
       // marker's other tag images (if any) are unaffected.
       img.addEventListener("error", () => img.remove());
       bubble.appendChild(img);
+      applyOverlayComposite(img, marker, tag, overlayNames);
     });
 
     if (tags.length > 1) removeDuplicateImages(bubble);
@@ -1034,6 +1108,10 @@
     markerTagsOnlyUnder = names(settings.markerTagsOnlyUnder);
     markerTagsNotUnder = names(settings.markerTagsNotUnder);
     showStashMarkerList = settings.showStashMarkerList === true;
+    combineModifierIcons = settings.disableIconCombine !== true;
+    hideCombinedModifiers = settings.hideCombinedModifiers === true;
+    quickModifierTagsRaw = settings.quickModifierTags != null ? String(settings.quickModifierTags) : "";
+    quickBarTagCache = null;
     tagAncestorNames = new Map();
     if (settings.styleParentTags && (tagStyles.size || bubbleStyles.size)) {
       try {
@@ -1346,6 +1424,7 @@
     if (images.length) {
       const icons = document.createElement("div");
       icons.style.cssText = "display:flex;gap:4px;";
+      const overlayNames = overlayTagsOnMarker(m);
       images.forEach((t) => {
         const img = document.createElement("img");
         img.src = t.image_path;
@@ -1358,6 +1437,7 @@
           "object-fit:contain;background:#fff;";
         img.addEventListener("error", () => img.remove());
         icons.appendChild(img);
+        applyOverlayComposite(img, m, t, overlayNames);
       });
       applyTagStyles(icons);
       details.appendChild(icons);
@@ -1659,6 +1739,9 @@
         placeTimeline(panel, view);
         hideStashMarkerList(panel);
       }
+      if (panel) {
+        try { mountQuickModifierBar(panel); } catch (e) { /* never throw into Stash */ }
+      }
     }, 200);
   }).observe(document.body, { childList: true, subtree: true });
 
@@ -1684,6 +1767,285 @@
     return Array.from(panel.querySelectorAll("form")).find(
       (f) => !f.closest(`#${TIMELINE_ID}`) && f.querySelector('[class*="react-select__control"]')
     ) || null;
+  }
+
+  // -- Quick modifier bar in the marker form -----------------------------------
+  // Adds a compact icon toggle row for the tags configured in
+  // `quickModifierTags` (e.g. "Accompaniment, Encore") directly below Primary
+  // Tag in Stash's Create / Edit Marker form, with a live preview of the
+  // combined icon when an overlay renderer is registered. Invisible when empty.
+
+  let quickBarTagCache = null; // Promise<{ quickTags: Tag[], byName: Map<lower, Tag> }>
+  let quickBarHasTags = false;
+
+  function parseQuickTagSpec(raw) {
+    const text = raw && raw.trim() ? raw.trim() : "";
+    if (text === "-") return [];
+    return text.split(",").map((s) => s.trim().toLowerCase()).filter(Boolean);
+  }
+
+  function loadQuickBarCatalog() {
+    if (quickBarTagCache) return quickBarTagCache;
+    const spec = parseQuickTagSpec(quickModifierTagsRaw);
+    if (!spec.length) {
+      quickBarTagCache = Promise.resolve({ quickTags: [], byName: new Map() });
+      return quickBarTagCache;
+    }
+    quickBarTagCache = callGQL(`
+      query {
+        findTags(filter: { per_page: -1, sort: "name", direction: "ASC" }) {
+          tags { id name image_path parents { id name } }
+        }
+      }
+    `)
+      .then((data) => {
+        const all = (data.findTags && data.findTags.tags) || [];
+        const byName = new Map();
+        all.forEach((t) => {
+          if (t && t.name) byName.set(t.name.trim().toLowerCase(), t);
+        });
+        const picked = [];
+        const seen = new Set();
+        const add = (t) => {
+          if (!t || seen.has(String(t.id))) return;
+          seen.add(String(t.id));
+          picked.push(t);
+        };
+        // Follow the order in `spec`: if a name is a parent with children, add
+        // its children (sorted); otherwise add the tag itself.
+        spec.forEach((want) => {
+          const children = all.filter((t) =>
+            (t.parents || []).some((p) => (p.name || "").trim().toLowerCase() === want)
+          );
+          if (children.length) {
+            children.sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+            children.forEach(add);
+          } else {
+            const direct = byName.get(want);
+            if (direct) add(direct);
+          }
+        });
+        quickBarHasTags = picked.length > 0;
+        return { quickTags: picked, byName };
+      })
+      .catch(() => ({ quickTags: [], byName: new Map() }));
+    return quickBarTagCache;
+  }
+
+  function ensureQuietSelectStyle() {
+    if (document.getElementById("marker-symbols-quiet-style")) return;
+    const quiet = document.createElement("style");
+    quiet.id = "marker-symbols-quiet-style";
+    quiet.textContent = 'html.marker-symbols-filling [class*="react-select__menu"] { visibility: hidden !important; box-shadow: none !important; }';
+    document.head.appendChild(quiet);
+  }
+
+  function formSelects(form) {
+    const selects = Array.from(form.querySelectorAll('[class*="react-select__control"]')).map((c) => c.parentElement);
+    const multi = (c) => !!c.querySelector('[class*="--is-multi"]');
+    const title = form.querySelector(".select-suggest");
+    const primary = selects.find((c) => c !== title && !multi(c)) || null;
+    const tags = selects.find(multi) || null;
+    return { primary, tags };
+  }
+
+  function readPrimaryName(primary) {
+    if (!primary) return "";
+    const el = primary.querySelector('[class*="single-value"]');
+    return el ? el.textContent.trim() : "";
+  }
+
+  function readMultiTagPills(tagsContainer) {
+    if (!tagsContainer) return [];
+    return Array.from(tagsContainer.querySelectorAll('[class*="multi-value"]')).filter(
+      (el) => !/multi-value__(label|remove)/.test(el.className)
+    );
+  }
+
+  function readMultiTagNames(tagsContainer) {
+    const out = new Set();
+    readMultiTagPills(tagsContainer).forEach((pill) => {
+      const lbl = pill.querySelector('[class*="multi-value__label"]') || pill;
+      const txt = lbl.textContent.trim().toLowerCase();
+      if (txt) out.add(txt);
+    });
+    return out;
+  }
+
+  async function toggleTagInForm(tagsContainer, tagName) {
+    if (!tagsContainer || !tagName) return;
+    const want = tagName.trim().toLowerCase();
+    // If already selected, click its remove × button directly.
+    for (const pill of readMultiTagPills(tagsContainer)) {
+      const lbl = pill.querySelector('[class*="multi-value__label"]') || pill;
+      if (lbl.textContent.trim().toLowerCase() === want) {
+        const rem = pill.querySelector('[class*="multi-value__remove"]');
+        if (rem) {
+          rem.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0 }));
+          rem.click();
+          return;
+        }
+      }
+    }
+    // Otherwise quietly add it via fillSelect.
+    ensureQuietSelectStyle();
+    document.documentElement.classList.add("marker-symbols-filling");
+    try {
+      await fillSelect(tagsContainer, tagName);
+    } finally {
+      document.documentElement.classList.remove("marker-symbols-filling");
+    }
+  }
+
+  function mountQuickModifierBar(panel) {
+    const form = findStashMarkerForm(panel);
+    if (!form || form.dataset.quickBarMounted) return;
+    const { primary, tags } = formSelects(form);
+    if (!primary || !tags) return;
+    form.dataset.quickBarMounted = "1";
+
+    loadQuickBarCatalog().then(({ quickTags, byName }) => {
+      if (!quickTags.length || !form.isConnected) return;
+      if (form.querySelector(".marker-symbols-quick-bar")) return;
+
+      const bar = document.createElement("div");
+      bar.className = "marker-symbols-quick-bar";
+      bar.style.cssText = [
+        "display:flex",
+        "align-items:center",
+        "gap:8px",
+        "flex-wrap:wrap",
+        "margin:6px 0 10px 0",
+        "padding:6px 8px",
+        "border-radius:6px",
+        "background:rgba(255,255,255,0.05)",
+        "border:1px solid rgba(255,255,255,0.12)",
+      ].join(";");
+
+      // Live combined icon preview (shown once a primary tag with an image is picked).
+      const previewImg = document.createElement("img");
+      previewImg.alt = "Combined preview";
+      previewImg.style.cssText = [
+        "display:none",
+        "width:54px",
+        "height:54px",
+        "object-fit:contain",
+        "background:#fff",
+        "border-radius:4px",
+        "border:1px solid rgba(0,0,0,0.25)",
+        "flex:none",
+      ].join(";");
+      bar.appendChild(previewImg);
+
+      const btnWrap = document.createElement("div");
+      btnWrap.style.cssText = "display:flex;flex-wrap:wrap;gap:5px;align-items:center;flex:1;min-width:0;";
+      bar.appendChild(btnWrap);
+
+      let busy = false;
+      const buttons = quickTags.map((qt) => {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.dataset.quickTag = (qt.name || "").trim().toLowerCase();
+        btn.title = `Toggle ${qt.name}`;
+        btn.style.cssText = [
+          "display:inline-flex",
+          "align-items:center",
+          "gap:4px",
+          "padding:3px 7px",
+          "border-radius:4px",
+          "border:1px solid rgba(255,255,255,0.22)",
+          "background:rgba(255,255,255,0.06)",
+          "color:inherit",
+          "font-size:12px",
+          "line-height:1.2",
+          "cursor:pointer",
+          "user-select:none",
+        ].join(";");
+        if (hasCustomImage(qt)) {
+          const ic = document.createElement("img");
+          ic.src = qt.image_path;
+          ic.alt = "";
+          ic.style.cssText = "width:22px;height:22px;object-fit:contain;background:#fff;border-radius:2px;flex:none;";
+          btn.appendChild(ic);
+        }
+        const lbl = document.createElement("span");
+        lbl.textContent = qt.name;
+        btn.appendChild(lbl);
+        btn.addEventListener("click", async (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          if (busy) return;
+          busy = true;
+          btn.style.opacity = "0.6";
+          try {
+            const cur = formSelects(form);
+            await toggleTagInForm(cur.tags, qt.name);
+          } catch (err) {
+            console.warn("[Marker Symbols] Quick modifier toggle failed:", err);
+          } finally {
+            busy = false;
+            btn.style.opacity = "";
+            syncBar();
+          }
+        });
+        btnWrap.appendChild(btn);
+        return { btn, tag: qt };
+      });
+
+      let lastPreviewKey = "";
+      function syncBar() {
+        if (!form.isConnected) return;
+        const cur = formSelects(form);
+        const activeNames = readMultiTagNames(cur.tags);
+        const activeOverlays = [];
+        buttons.forEach(({ btn, tag }) => {
+          const tLower = (tag.name || "").trim().toLowerCase();
+          const active = activeNames.has(tLower);
+          btn.style.borderColor = active ? "#f867a6" : "rgba(255,255,255,0.22)";
+          btn.style.background = active ? "rgba(248,103,166,0.24)" : "rgba(255,255,255,0.06)";
+          btn.style.fontWeight = active ? "600" : "";
+          if (active && isOverlayTag(tag) && !activeOverlays.includes(tLower)) {
+            activeOverlays.push(tLower);
+          }
+        });
+
+        const primName = readPrimaryName(cur.primary);
+        const primTag = primName ? byName.get(primName.toLowerCase()) : null;
+        if (!primTag || !hasCustomImage(primTag)) {
+          previewImg.style.display = "none";
+          lastPreviewKey = "";
+          return;
+        }
+        const pKey = `${primTag.image_path}|${activeOverlays.join(",")}`;
+        if (pKey === lastPreviewKey) return;
+        lastPreviewKey = pKey;
+        previewImg.style.display = "block";
+        previewImg.title = activeOverlays.length ? `${primTag.name} + ${activeOverlays.join(", ")}` : primTag.name;
+        if (combineModifierIcons && activeOverlays.length) {
+          previewImg.src = primTag.image_path;
+          renderOverlayComposite(primTag.image_path, activeOverlays).then((url) => {
+            if (url && previewImg.isConnected && lastPreviewKey === pKey) previewImg.src = url;
+          });
+        } else {
+          previewImg.src = primTag.image_path;
+        }
+      }
+
+      // Place cleanly right after Primary Tag's form row (above Tags).
+      const anchor = primary.closest(".form-group") || primary.closest(".row") || primary;
+      if (anchor && anchor.parentElement) anchor.after(bar);
+      else form.appendChild(bar);
+
+      syncBar();
+      const formObs = new MutationObserver(() => {
+        if (!form.isConnected) {
+          formObs.disconnect();
+          return;
+        }
+        syncBar();
+      });
+      formObs.observe(form, { childList: true, subtree: true, characterData: true });
+    });
   }
 
   function setRowOpen(row, open) {
@@ -2266,6 +2628,109 @@
     return new Response(JSON.stringify(json), { status: response.status, statusText: response.statusText, headers: response.headers });
   }
 
+  // -- Primary Tag quick-modifier mode -----------------------------------------
+  // When Primary Tag in the marker form ALREADY has a tag selected and the user
+  // hasn't cleared it or typed a replacement search yet, focusing Primary Tag
+  // shows ONLY the configured quick modifier tags (e.g. Accompaniment, Encore).
+  // Picking one toggles it in the secondary Tags field (leaving Primary Tag
+  // untouched). Clearing Primary Tag (Backspace / ×) or typing any text
+  // immediately restores the full tag list so you can change Primary Tag.
+
+  function primaryQuickModifierMode() {
+    if (!quickBarHasTags) return null;
+    if (document.documentElement.classList.contains("marker-symbols-filling")) return null;
+    const active = document.activeElement;
+    if (!active || !active.closest) return null;
+    const form = active.closest("form");
+    const panel = findMarkersPanel();
+    if (!form || !((panel && panel.contains(form)) || (movedForm && movedForm.form === form))) return null;
+    const { primary, tags } = formSelects(form);
+    if (!primary || !tags || !primary.contains(active)) return null;
+    const primName = readPrimaryName(primary);
+    if (!primName) return null;
+    const typed = active.tagName === "INPUT" ? (active.value || "").trim() : "";
+    if (typed) return null;
+    const spec = parseQuickTagSpec(quickModifierTagsRaw);
+    if (!spec.length) return null;
+    return { form, primary, tags, primName, spec };
+  }
+
+  function matchesQuickSpec(tag, ancestorNames, spec) {
+    const name = ((tag && tag.name) || "").trim().toLowerCase();
+    return spec.some((want) => name === want || (ancestorNames || []).includes(want));
+  }
+
+  function optionTagName(option) {
+    const named = option.querySelector(".react-select-image-option > span:first-child");
+    if (named) return named.textContent.trim();
+    let text = "";
+    option.childNodes.forEach((n) => {
+      if (n.nodeType === 1 && /tag-search-|marker-symbols-parents/.test(n.className || "")) return;
+      text += n.textContent;
+    });
+    return text.trim();
+  }
+
+  // Intercept mouse/Enter selection on the Primary Tag dropdown while in
+  // quick-modifier mode so picking a modifier toggles it in secondary Tags instead of
+  // overwriting Primary Tag.
+  let quickPickBusy = false;
+  async function handlePrimaryQuickPick(option, info) {
+    if (quickPickBusy) return;
+    const pickedName = optionTagName(option);
+    if (!pickedName) return;
+    quickPickBusy = true;
+    try {
+      const primInput = info.primary.querySelector("input");
+      if (primInput) primInput.blur();
+      await toggleTagInForm(info.tags, pickedName);
+    } catch (err) {
+      console.warn("[Marker Symbols] Primary quick-modifier pick failed:", err);
+    } finally {
+      quickPickBusy = false;
+    }
+  }
+
+  document.addEventListener("mousedown", (e) => {
+    try {
+      const option = e.target && e.target.closest && e.target.closest('[class*="react-select__option"]');
+      if (!option) return;
+      const info = primaryQuickModifierMode();
+      if (!info) return;
+      // Only intercept if this menu belongs to the Primary Tag select.
+      const menu = option.closest('[class*="react-select__menu"]');
+      if (!menu) return;
+      e.preventDefault();
+      e.stopPropagation();
+      handlePrimaryQuickPick(option, info);
+    } catch (err) { /* never throw into Stash */ }
+  }, true);
+
+  document.addEventListener("keydown", (e) => {
+    try {
+      const info = primaryQuickModifierMode();
+      if (!info) return;
+      if (e.key === "Enter") {
+        const focused = document.querySelector('[class*="react-select__option--is-focused"]');
+        if (!focused) return;
+        e.preventDefault();
+        e.stopPropagation();
+        handlePrimaryQuickPick(focused, info);
+      } else if (e.key === "Backspace" || e.key === "Delete") {
+        // After react-select clears the primary tag, re-trigger search so the
+        // full tag list appears immediately without needing a keystroke.
+        const prim = info.primary;
+        setTimeout(() => {
+          if (readPrimaryName(prim)) return;
+          const inp = prim.querySelector("input");
+          if (inp && document.activeElement === inp) {
+            inp.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        }, 60);
+      }
+    } catch (err) { /* never throw into Stash */ }
+  }, true);
+
   // With Tag Improvements installed, it answers tag searches itself from
   // the whole tag list; the limits are applied there, by tag names.
   function registerWithTagImprovements() {
@@ -2273,6 +2738,10 @@
     registerWithTagImprovements.done = true;
     window.TagImprovementsSearch.addFilter((tag, ancestorIds, ancestorNames) => {
       if (!markerFormHasFocus()) return true;
+      const pInfo = primaryQuickModifierMode();
+      if (pInfo) {
+        return matchesQuickSpec(tag, ancestorNames, pInfo.spec);
+      }
       const only = markerTagsOnlyUnder.map((n) => n.toLowerCase());
       const not = markerTagsNotUnder.map((n) => n.toLowerCase());
       if (only.length && !ancestorNames.some((n) => only.includes(n))) return false;

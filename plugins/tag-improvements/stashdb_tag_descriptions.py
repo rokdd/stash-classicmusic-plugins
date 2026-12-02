@@ -298,6 +298,24 @@ def main():
         write_plugin_output(output=summary or "Not a composer, or nothing changed.")
         return
 
+    if args.get("mode") in ("expand_hook", "expand_all"):
+        # Auto-expand compound tags (tag_expand.py): one scene/marker from hook, or all.
+        import tag_expand
+        if hook and hook.get("type") == "Scene.Update.Post":
+            fields = hook.get("inputFields") or []
+            if fields and "tag_ids" not in fields:
+                write_plugin_output(output="Scene update didn't touch tags — nothing to do.")
+                return
+        try:
+            summary = tag_expand.run(stash, stash.plugin_settings(), log_info, log_progress, hook if args.get("mode") == "expand_hook" else None)
+        except Exception as exc:  # noqa: BLE001
+            write_plugin_output(error=f"Expanding compound tags failed: {exc}")
+            return
+        if summary:
+            log_info(summary)
+        write_plugin_output(output=summary or "No compound tags to expand.")
+        return
+
     if hook and hook.get("type") == "Tag.Update.Post" and "stash_ids" not in (hook.get("inputFields") or []):
         # Only an update that sets or changes the tag's StashDB ID matters.
         # This also skips the updates this plugin makes itself — otherwise
