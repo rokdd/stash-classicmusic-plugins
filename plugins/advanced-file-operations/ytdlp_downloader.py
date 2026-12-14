@@ -310,36 +310,52 @@ def run_download(stash, args):
             log_info(f"Browser impersonation is off for {host_of(url)} (Impersonation: exclude domains)")
         else:
             url_args = impersonate_default
-        try:
-            proc = subprocess.Popen(
-                cmd + url_args + ["--", url], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
-            )
-        except FileNotFoundError:
-            shutil.rmtree(sidecar_dir, ignore_errors=True)
-            write_plugin_output(
-                error="yt-dlp wasn't found on the server. Install it (Debian: apt install yt-dlp, "
-                      "or pip install yt-dlp), or set its path in the plugin's settings."
-            )
-            return
-        tail = []
-        for line in proc.stdout:
-            line = line.rstrip("\n")
-            if line.startswith(_RESULT_PREFIX):
-                video_id, _, filepath = line[len(_RESULT_PREFIX):].partition("\t")
-                results.append({"id": video_id, "path": filepath, "pasted_url": url})
-                log_info(f"Downloaded {os.path.basename(filepath)}")
+        # Impersonation counts as in use unless it's switched off here or by
+        # the user's own --no-impersonate.
+        impersonating = (bool(url_args) or "--impersonate" in extra) and "--no-impersonate" not in extra \
+            and not domain_excluded(url, no_impersonate)
+        for attempt in (1, 2):
+            try:
+                proc = subprocess.Popen(
+                    cmd + url_args + ["--", url], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                )
+            except FileNotFoundError:
+                shutil.rmtree(sidecar_dir, ignore_errors=True)
+                write_plugin_output(
+                    error="yt-dlp wasn't found on the server. Install it (Debian: apt install yt-dlp, "
+                          "or pip install yt-dlp), or set its path in the plugin's settings."
+                )
+                return
+            tail = []
+            got = 0
+            for line in proc.stdout:
+                line = line.rstrip("\n")
+                if line.startswith(_RESULT_PREFIX):
+                    video_id, _, filepath = line[len(_RESULT_PREFIX):].partition("\t")
+                    results.append({"id": video_id, "path": filepath, "pasted_url": url})
+                    got += 1
+                    log_info(f"Downloaded {os.path.basename(filepath)}")
+                    continue
+                match = _PROGRESS_RE.search(line)
+                if match:
+                    log_progress(base + float(match.group(1)) / 100 / len(urls))
+                    continue
+                if line.strip():
+                    tail = (tail + [line])[-15:]
+                    if "ERROR" in line or "WARNING" in line:
+                        log_warn(line)
+            if proc.wait() == 0:
+                break
+            if attempt == 1 and impersonating and not got:
+                # Nothing came down with impersonation on: try once more with
+                # it off (some sites reject the impersonated request).
+                log_warn(f"yt-dlp failed for {url} with browser impersonation; retrying with --no-impersonate")
+                url_args = ["--no-impersonate"]
+                impersonating = False
                 continue
-            match = _PROGRESS_RE.search(line)
-            if match:
-                log_progress(base + float(match.group(1)) / 100 / len(urls))
-                continue
-            if line.strip():
-                tail = (tail + [line])[-15:]
-                if "ERROR" in line or "WARNING" in line:
-                    log_warn(line)
-        if proc.wait() != 0:
             failed.append(url)
             log_error(f"yt-dlp failed for {url}:\n" + "\n".join(tail))
+            break
 
     log_progress(1.0)
     if not results:

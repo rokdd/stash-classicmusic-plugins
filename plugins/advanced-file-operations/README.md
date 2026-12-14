@@ -190,7 +190,7 @@ Settings → Plugins → Scene Improvements:
 | Path to yt-dlp | Leave empty if `yt-dlp` is on the server's PATH; otherwise its full path. |
 | Cookies file | A `cookies.txt` on the server, for sites that need a login. |
 | Extra yt-dlp options | Passed to yt-dlp as they are, e.g. `--limit-rate 5M --embed-subs`. `--impersonate chrome` is added by default when yt-dlp has curl_cffi (`pip install "yt-dlp[default,curl-cffi]"`); set your own `--impersonate` target or `--no-impersonate` here to change that. |
-| Impersonation: exclude domains | Domains where browser impersonation is turned off, separated by commas (subdomains count too), e.g. `example.com, cdn.example.org`. Downloads from them run with `--no-impersonate`. |
+| Impersonation: exclude domains | Domains where browser impersonation is turned off, separated by commas (subdomains count too), e.g. `example.com, cdn.example.org`. Downloads from them run with `--no-impersonate`. Independently of this list, a download that fails while impersonation is on is retried once automatically with `--no-impersonate`. |
 
 ### Requirements
 
