@@ -1,6 +1,6 @@
 name: Scene Improvements
 description: "Video tools for Stash — per scene: H.265 conversion, split at markers, and repair (corrupt files and files that stream badly). On a File Tools page: a torrent check (which videos in your .torrent files are already in the library, with match certainty) and downloads with yt-dlp into your library."
-version: 0.0.23
+version: 0.0.24
 url: https://github.com/rokdd/stash-classicmusic-plugins/tree/main/plugins/advanced-file-operations
 exec:
   - python
@@ -51,5 +51,9 @@ settings:
     type: STRING
   extraArgs:
     displayName: Extra yt-dlp options
-    description: "Optional: more options passed to yt-dlp as they are, e.g. --limit-rate 5M --embed-subs. Browser impersonation (--impersonate chrome) is on by default when yt-dlp has curl_cffi; give your own --impersonate target, or --no-impersonate, to change that."
+    description: "Optional: more options passed to yt-dlp as they are, e.g. --limit-rate 5M --embed-subs. Browser impersonation (--impersonate chrome) is on by default when yt-dlp has curl_cffi; give your own --impersonate target, or --no-impersonate, to change that. To turn it off only for some sites, use the setting 'Impersonation: exclude domains'."
+    type: STRING
+  impersonateExclude:
+    displayName: "Impersonation: exclude domains"
+    description: "Optional: domains where browser impersonation is turned off, separated by commas (subdomains included), e.g. example.com, cdn.example.org. Downloads from them run with --no-impersonate."
     type: STRING

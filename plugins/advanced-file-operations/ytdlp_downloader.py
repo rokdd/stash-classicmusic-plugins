@@ -35,6 +35,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 
 # Stash's id for this plugin — the yml manifest's filename minus ".yml".
@@ -227,6 +228,26 @@ def default_impersonate_args(cmd, extra):
     return []
 
 
+def host_of(url):
+    """Lowercase host name of `url` without a leading www. ("" if none)."""
+    text = url.strip()
+    if "://" not in text:
+        text = "//" + text
+    host = (urllib.parse.urlsplit(text).hostname or "").lower()
+    return host[4:] if host.startswith("www.") else host
+
+
+def parse_domains(raw):
+    """Comma-separated domains (or URLs) from a setting -> list of bare host names."""
+    return [h for h in (host_of(p) for p in (raw or "").split(",") if p.strip()) if h]
+
+
+def domain_excluded(url, domains):
+    """True when the URL's host is one of `domains` or a subdomain of one."""
+    host = host_of(url)
+    return bool(host) and any(host == d or host.endswith("." + d) for d in domains)
+
+
 def run_download(stash, args):
     urls = [u.strip() for u in (args.get("urls") or "").splitlines() if u.strip()]
     dest = (args.get("dest") or "").strip()
@@ -272,7 +293,8 @@ def run_download(stash, args):
     if cookies:
         cmd += ["--cookies", cookies]
     extra = (settings.get("extraArgs") or "").strip()
-    cmd += default_impersonate_args(ytdlp_command(settings), extra)
+    impersonate_default = default_impersonate_args(ytdlp_command(settings), extra)
+    no_impersonate = parse_domains(settings.get("impersonateExclude"))
     if extra:
         cmd += shlex.split(extra)
 
@@ -281,9 +303,16 @@ def run_download(stash, args):
     for index, url in enumerate(urls):
         log_info(f"Downloading {index + 1}/{len(urls)}: {url}")
         base = index / len(urls)
+        if domain_excluded(url, no_impersonate):
+            # --no-impersonate comes last, so it also clears a target from the
+            # user's own extra options.
+            url_args = ["--no-impersonate"]
+            log_info(f"Browser impersonation is off for {host_of(url)} (Impersonation: exclude domains)")
+        else:
+            url_args = impersonate_default
         try:
             proc = subprocess.Popen(
-                cmd + ["--", url], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
+                cmd + url_args + ["--", url], stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, bufsize=1,
             )
         except FileNotFoundError:
             shutil.rmtree(sidecar_dir, ignore_errors=True)
