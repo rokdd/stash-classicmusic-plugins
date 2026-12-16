@@ -1,6 +1,6 @@
 name: Marker Improvements
 description: "Shows every one of a scene marker's tags that has an image, mounted directly inside Stash's own colored marker indicator on the video's seek bar, so it shows and hides right along with that indicator. Click an icon to jump to that marker."
-version: 0.0.53
+version: 0.0.54
 url: https://github.com/rokdd/stash-classicmusic-plugins/tree/main/plugins/marker-improvements-plugin
 exec:
   - python
@@ -52,5 +52,5 @@ settings:
     type: STRING
   disableWatchTracking:
     displayName: Don't count which markers are played
-    description: "Off (default): while a scene plays, the plugin counts how long each marker was watched and how often it was played (a minute of it, or half of a shorter one, per visit). The numbers show on every row of the marker list, which can be filtered and sorted by them, and the Stats button there sums them up per primary tag. They are kept in Stash's generated folder (marker-improvements/watch.json). On: nothing more is counted; the numbers so far stay."
+    description: "Off (default): while a scene plays, the plugin silently counts how long each marker was watched and how often it was played (a minute of it, or half of a shorter one, per visit). On the global Markers page (/scenes/markers), a Watch filter bar lets you filter/sort markers by play count, recency and primary tag, and the Stats button sums plays per primary tag across the library. Kept in Stash's generated folder (marker-improvements/watch.json). On: nothing more is counted; the numbers so far stay."
     type: BOOLEAN
