@@ -1072,14 +1072,17 @@
     }
   });
 
-  // -- repeat-scene toggle in the video player ---------------------------------
-  // Adds a Repeat Scene button directly into Video.js's control bar (works in
-  // fullscreen too), remembered per browser in localStorage. Re-applies
-  // video.loop whenever Stash loads a scene and catches `ended` in capture
-  // phase so playlist auto-advance cannot override it while repeat is on.
+  // -- unified Loop menu in the video player -----------------------------------
+  // Replaces the crowded right-side A-B loop buttons + adds Repeat Scene into
+  // one compact Loop menu button (↻) placed near the left of Video.js's control
+  // bar (right after the time display, so it's never clipped). Works in
+  // fullscreen too. Moving Video.js's real .abLoopButton DOM nodes into the
+  // popup preserves all of their native click/right-click handlers and live
+  // timestamp updates.
 
   const REPEAT_KEY = "sceneImprovements.repeatScene";
-  const REPEAT_BTN_CLASS = "scene-improvements-repeat-btn";
+  const LOOP_MENU_CLASS = "scene-improvements-loop-menu";
+  const LOOP_POPUP_CLASS = "scene-improvements-loop-popup";
 
   function readRepeat() {
     try { return localStorage.getItem(REPEAT_KEY) === "1"; } catch (e) { return false; }
@@ -1089,6 +1092,36 @@
   }
 
   let repeatSceneOn = readRepeat();
+
+  function ensureLoopMenuStyle() {
+    if (document.getElementById("scene-improvements-loop-style")) return;
+    const st = document.createElement("style");
+    st.id = "scene-improvements-loop-style";
+    st.textContent = [
+      `.${LOOP_MENU_CLASS} { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 3em; }`,
+      `.${LOOP_MENU_CLASS} > button { display: inline-flex; align-items: center; justify-content: center; width: 100%; height: 100%; cursor: pointer; background: none; border: 0; color: inherit; padding: 0; }`,
+      `.${LOOP_POPUP_CLASS} { display: none; position: absolute; bottom: 100%; left: 0; margin-bottom: 8px; z-index: 60;` +
+        " min-width: 220px; padding: 8px 10px; border-radius: 6px; background: rgba(20, 26, 33, 0.96);" +
+        " border: 1px solid rgba(255,255,255,0.18); box-shadow: 0 6px 20px rgba(0,0,0,0.65); color: #f5f8fa;" +
+        " font-size: 12px; line-height: 1.3; text-align: left; white-space: nowrap; }",
+      `.${LOOP_MENU_CLASS}.is-open .${LOOP_POPUP_CLASS} { display: flex; flex-direction: column; gap: 8px; }`,
+      `.${LOOP_POPUP_CLASS} .si-loop-row { display: flex; align-items: center; justify-content: space-between; gap: 10px;` +
+        " padding: 5px 8px; border-radius: 4px; background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);" +
+        " color: inherit; cursor: pointer; width: 100%; font-size: 12px; }",
+      `.${LOOP_POPUP_CLASS} .si-loop-row:hover { background: rgba(255,255,255,0.14); }`,
+      `.${LOOP_POPUP_CLASS} .si-loop-row.is-on { border-color: #f5a623; background: rgba(245,166,35,0.2); color: #ffd080; font-weight: 600; }`,
+      `.${LOOP_POPUP_CLASS} .si-loop-sep { border-top: 1px solid rgba(255,255,255,0.14); padding-top: 6px; display: flex; flex-direction: column; gap: 5px; }`,
+      `.${LOOP_POPUP_CLASS} .si-loop-lbl { font-size: 11px; opacity: 0.7; }`,
+      `.${LOOP_POPUP_CLASS} .si-loop-ab { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }`,
+      `.${LOOP_POPUP_CLASS} .si-loop-ab .abLoopButton { position: static !important; width: auto !important; height: auto !important;` +
+        " min-width: 34px; padding: 4px 8px !important; border-radius: 4px !important; line-height: 1.2 !important;" +
+        " background: rgba(255,255,255,0.09) !important; border: 1px solid rgba(255,255,255,0.18) !important;" +
+        " color: #f5f8fa !important; font-size: 12px !important; display: inline-flex !important; align-items: center; justify-content: center; }",
+      `.${LOOP_POPUP_CLASS} .si-loop-ab .abLoopButton:hover { background: rgba(255,255,255,0.2) !important; }`,
+      `.${LOOP_POPUP_CLASS} .si-loop-ab .abLoopButton.vjs-control-text, .${LOOP_POPUP_CLASS} .si-loop-ab .abLoopButton .vjs-control-text { position: static !important; clip: auto !important; width: auto !important; height: auto !important; overflow: visible !important; }`,
+    ].join("\n");
+    document.head.appendChild(st);
+  }
 
   function findSceneVideo() {
     return document.querySelector(".video-js video, video.vjs-tech");
@@ -1112,15 +1145,22 @@
     video.loop = !!repeatSceneOn;
   }
 
-  function updateRepeatButton(btn) {
-    if (!btn) return;
-    btn.classList.toggle("is-active", repeatSceneOn);
-    btn.setAttribute("aria-pressed", repeatSceneOn ? "true" : "false");
-    btn.title = repeatSceneOn
-      ? "Repeat scene: ON (click to turn off)"
-      : "Repeat scene: OFF (click to repeat this scene)";
-    btn.style.color = repeatSceneOn ? "#f5a623" : "";
-    btn.style.opacity = repeatSceneOn ? "1" : "0.75";
+  function updateLoopMenuUI(wrap) {
+    if (!wrap) return;
+    const trigger = wrap.querySelector(":scope > button");
+    const repRow = wrap.querySelector(".si-loop-row");
+    const abActive = !!wrap.querySelector(".abLoopButton.enabled, .abLoopButton.vjs-abloop-enabled");
+    if (trigger) {
+      const lit = repeatSceneOn || abActive;
+      trigger.style.color = lit ? "#f5a623" : "";
+      trigger.style.opacity = lit ? "1" : "0.8";
+      trigger.title = repeatSceneOn ? "Loop options (Repeat scene: ON)" : "Loop options (Repeat scene & A-B loop)";
+    }
+    if (repRow) {
+      repRow.classList.toggle("is-on", repeatSceneOn);
+      const st = repRow.querySelector(".si-loop-state");
+      if (st) st.textContent = repeatSceneOn ? "ON" : "OFF";
+    }
   }
 
   function syncRepeatButton() {
@@ -1128,36 +1168,93 @@
     const video = findSceneVideo();
     if (video) applyRepeatToVideo(video);
     if (!bar) return;
-    let btn = bar.querySelector(`.${REPEAT_BTN_CLASS}`);
-    if (btn) {
-      updateRepeatButton(btn);
-      return;
+
+    ensureLoopMenuStyle();
+    let wrap = bar.querySelector(`.${LOOP_MENU_CLASS}`);
+    if (!wrap) {
+      wrap = document.createElement("div");
+      wrap.className = `vjs-control ${LOOP_MENU_CLASS}`;
+
+      const trigger = document.createElement("button");
+      trigger.type = "button";
+      trigger.innerHTML =
+        '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+        '<polyline points="17 1 21 5 17 9"></polyline>' +
+        '<path d="M3 11V9a4 4 0 0 1 4-4h14"></path>' +
+        '<polyline points="7 23 3 19 7 15"></polyline>' +
+        '<path d="M21 13v2a4 4 0 0 1-4 4H3"></path>' +
+        '</svg>';
+      trigger.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        wrap.classList.toggle("is-open");
+        updateLoopMenuUI(wrap);
+      });
+      wrap.appendChild(trigger);
+
+      const popup = document.createElement("div");
+      popup.className = LOOP_POPUP_CLASS;
+      popup.addEventListener("click", (e) => e.stopPropagation());
+
+      const repRow = document.createElement("button");
+      repRow.type = "button";
+      repRow.className = "si-loop-row";
+      repRow.innerHTML = '<span>Repeat scene</span><span class="si-loop-state">OFF</span>';
+      repRow.addEventListener("click", (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        repeatSceneOn = !repeatSceneOn;
+        writeRepeat(repeatSceneOn);
+        applyRepeatToVideo(findSceneVideo());
+        document.querySelectorAll(`.${LOOP_MENU_CLASS}`).forEach(updateLoopMenuUI);
+      });
+      popup.appendChild(repRow);
+
+      const abSection = document.createElement("div");
+      abSection.className = "si-loop-sep";
+      abSection.style.display = "none";
+      const abLbl = document.createElement("div");
+      abLbl.className = "si-loop-lbl";
+      abLbl.textContent = "A-B Loop";
+      const abRow = document.createElement("div");
+      abRow.className = "si-loop-ab";
+      abSection.appendChild(abLbl);
+      abSection.appendChild(abRow);
+      popup.appendChild(abSection);
+
+      wrap.appendChild(popup);
+
+      // Place cleanly on the left side right after the time display / volume panel
+      // so it's always visible and never clipped on the right edge.
+      const anchor =
+        bar.querySelector(".vjs-remaining-time") ||
+        bar.querySelector(".vjs-duration") ||
+        bar.querySelector(".vjs-time-control") ||
+        bar.querySelector(".vjs-volume-panel");
+      if (anchor && anchor.parentElement === bar) anchor.after(wrap);
+      else bar.insertBefore(wrap, bar.firstChild);
     }
-    btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = `vjs-control vjs-button ${REPEAT_BTN_CLASS}`;
-    btn.style.cssText = "display:inline-flex;align-items:center;justify-content:center;cursor:pointer;width:3em;";
-    btn.innerHTML =
-      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
-      '<polyline points="17 1 21 5 17 9"></polyline>' +
-      '<path d="M3 11V9a4 4 0 0 1 4-4h14"></path>' +
-      '<polyline points="7 23 3 19 7 15"></polyline>' +
-      '<path d="M21 13v2a4 4 0 0 1-4 4H3"></path>' +
-      '<text x="12" y="14.5" text-anchor="middle" font-size="7.5" font-weight="700" stroke="none" fill="currentColor">1</text>' +
-      '</svg>';
-    btn.addEventListener("click", (e) => {
-      e.preventDefault();
-      e.stopPropagation();
-      repeatSceneOn = !repeatSceneOn;
-      writeRepeat(repeatSceneOn);
-      applyRepeatToVideo(findSceneVideo());
-      document.querySelectorAll(`.${REPEAT_BTN_CLASS}`).forEach(updateRepeatButton);
-    });
-    updateRepeatButton(btn);
-    const fs = bar.querySelector(".vjs-fullscreen-control");
-    if (fs) bar.insertBefore(btn, fs);
-    else bar.appendChild(btn);
+
+    // Move any Video.js .abLoopButton controls from the bar into our popup's A-B Loop section.
+    const abSection = wrap.querySelector(".si-loop-sep");
+    const abRow = wrap.querySelector(".si-loop-ab");
+    if (abRow) {
+      Array.from(bar.children).forEach((el) => {
+        if (el !== wrap && el.classList && el.classList.contains("abLoopButton")) {
+          abRow.appendChild(el);
+        }
+      });
+      if (abSection) abSection.style.display = abRow.children.length ? "" : "none";
+    }
+
+    updateLoopMenuUI(wrap);
   }
+
+  document.addEventListener("click", (e) => {
+    document.querySelectorAll(`.${LOOP_MENU_CLASS}.is-open`).forEach((w) => {
+      if (!w.contains(e.target)) w.classList.remove("is-open");
+    });
+  });
 
   // -- wiring -----------------------------------------------------------------
 
