@@ -193,10 +193,10 @@ cancel or delete, before Stash handles that click.
 
 While a scene plays, the plugin counts the seconds of the marker that is playing (the one that started last, if several overlap). A marker counts as *played* once per visit after a minute of it — or half of it, if it is shorter than two minutes. The numbers are sent to the plugin's Python side every half minute and when you leave the page, and kept in one file in Stash's generated folder (`marker-improvements/watch.json`), so they survive plugin updates.
 
-On Stash's global **Markers** page (`/scenes/markers`), a **Watch filter** bar appears right below the toolbar (keeping each scene's own Markers tab uncluttered):
+On Stash's global **Markers** page (`/scenes/markers`), a **Watched** filter bar appears right below Stash's toolbar (keeping each scene's own Markers tab uncluttered) and hooks directly into Stash's own marker query:
 
-- **Plays** filters by how often a marker was played (never, 1+, 3+, 5+, 10+), **Last played** by when (today, 7 days, 30 days, older than 30 days), **Primary tag** by primary tag, and **Sort** orders markers by most or least played, recently played, played longest ago, or newest marker. When any watch filter or sort is active, matching markers are shown in a paginated grid with `▶ N×` badges, hover previews, and direct timestamp links.
-- **Stats** sums everything up per primary tag over the whole library, with bars for plays, time watched, number of markers (and how many were never played), and when it was last played — for all time, the last 30 days, or the last 7 days. Clicking any tag row filters the markers below to that tag.
+- **Plays** (`never`, `1+`, `3+`, `5+`, `10+`), **Last played** (`today`, `7 days`, `30 days`, `older than 30 days`), and **Sort** (`most played`, `least played`, `recently played`, `played longest ago`) filter and sort Stash's native marker list — so Stash's own Performer, Tag, Scene, and Saved filters plus Wall / Card / List views and bulk edit all keep working together, and watched cards show a `▶ N×` badge.
+- **Stats** sums everything up per primary tag over the whole library (`All time`, `Last 30 days`, `Last 7 days`), and clicking any tag row filters Stash's native Markers page to that tag.
 
 The setting *Don't count which markers are played* switches the counting off; the numbers so far stay.
 

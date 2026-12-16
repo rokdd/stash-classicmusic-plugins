@@ -1934,12 +1934,12 @@
   }
 
   function defaultGlobalWatchFilter() {
-    return { plays: "any", last: "any", sort: "default", tag_id: "", page: 1 };
+    return { plays: "any", last: "any", sort: "default" };
   }
 
   function readGlobalWatchFilter() {
     try {
-      return { ...defaultGlobalWatchFilter(), ...JSON.parse(localStorage.getItem(WATCH_FILTER_KEY) || "{}"), page: 1 };
+      return { ...defaultGlobalWatchFilter(), ...JSON.parse(localStorage.getItem(WATCH_FILTER_KEY) || "{}") };
     } catch (e) {
       return defaultGlobalWatchFilter();
     }
@@ -1948,38 +1948,183 @@
   function writeGlobalWatchFilter(filter) {
     try {
       localStorage.setItem(WATCH_FILTER_KEY, JSON.stringify({
-        plays: filter.plays, last: filter.last, sort: filter.sort, tag_id: filter.tag_id,
+        plays: filter.plays, last: filter.last, sort: filter.sort,
       }));
     } catch (e) { /* ignore storage errors */ }
   }
 
   function isGlobalWatchFilterActive(f) {
-    return f.plays !== "any" || f.last !== "any" || f.sort !== "default" || !!f.tag_id;
+    return f.plays !== "any" || f.last !== "any" || f.sort !== "default";
   }
 
   let globalWatchState = readGlobalWatchFilter();
   let globalWatchSummaryDays = 0;
   let globalWatchSummaryOpen = false;
-  let globalWatchKnownTags = [];
+  let watchAllCache = null; // { at, data }
+  let watchAllPromise = null;
+  let watchBySceneTime = new Map(); // "sceneId:intSeconds" -> { p, s, l }
 
-  function setStashNativeListHidden(container, hide) {
-    if (!container) return;
-    const ourEl = document.getElementById(GLOBAL_WATCH_ID);
-    if (!ourEl) return;
-    Array.from(container.children).forEach((child) => {
-      if (child === ourEl) return;
-      if (child.classList && (child.classList.contains("filtered-list-toolbar") || child.querySelector(".filtered-list-toolbar"))) return;
-      if (hide) {
-        if (!child.dataset.msGlobalHidden) {
-          child.dataset.msGlobalOrigDisplay = child.style.display || "";
-          child.dataset.msGlobalHidden = "1";
-          child.style.display = "none";
-        }
-      } else if (child.dataset.msGlobalHidden) {
-        child.style.display = child.dataset.msGlobalOrigDisplay || "";
-        delete child.dataset.msGlobalHidden;
-        delete child.dataset.msGlobalOrigDisplay;
+  function loadWatchAll(force) {
+    if (!force && watchAllCache && Date.now() - watchAllCache.at < 30000) {
+      return Promise.resolve(watchAllCache.data);
+    }
+    if (!watchAllPromise) {
+      watchAllPromise = watchOp({ mode: "watch_all" })
+        .then((data) => {
+          const map = data && typeof data === "object" ? data : {};
+          watchAllCache = { at: Date.now(), data: map };
+          return map;
+        })
+        .catch(() => (watchAllCache ? watchAllCache.data : {}))
+        .finally(() => { watchAllPromise = null; });
+    }
+    return watchAllPromise;
+  }
+
+  function matchesGlobalWatchFilter(entry, f, nowSec) {
+    const plays = entry ? Number(entry.p || 0) : 0;
+    const last = entry && entry.l ? Number(entry.l) : 0;
+    if (f.plays === "never" && plays > 0) return false;
+    if (/^\d+$/.test(f.plays) && plays < Number(f.plays)) return false;
+    const age = last ? (nowSec - last) / 86400 : Infinity;
+    if (f.last === "old") return last > 0 && age > 30;
+    if (/^\d+$/.test(f.last)) return age <= Number(f.last);
+    return true;
+  }
+
+  function recordMarkerWatchIndex(markers, watchMap) {
+    (markers || []).forEach((m) => {
+      const sid = m && m.scene && m.scene.id;
+      if (!sid) return;
+      const e = watchMap[String(m.id)];
+      if (e) watchBySceneTime.set(`${sid}:${Math.floor(m.seconds || 0)}`, e);
+    });
+    scheduleNativeCardBadges();
+  }
+
+  let badgeScanPending = false;
+  function scheduleNativeCardBadges() {
+    if (badgeScanPending) return;
+    badgeScanPending = true;
+    requestAnimationFrame(() => {
+      badgeScanPending = false;
+      try { decorateNativeMarkerCards(); } catch (e) { /* never throw into Stash */ }
+    });
+  }
+
+  function decorateNativeMarkerCards() {
+    if (!isGlobalMarkersPage() || !watchBySceneTime.size) return;
+    document.querySelectorAll('.scene-marker-card, .wall-item').forEach((card) => {
+      const link = card.querySelector('a[href*="/scenes/"][href*="t="]');
+      if (!link) return;
+      const m = link.getAttribute("href").match(/\/scenes\/(\d+).*?[?&]t=(\d+)/);
+      if (!m) return;
+      const info = watchBySceneTime.get(`${m[1]}:${m[2]}`);
+      let badge = card.querySelector(".marker-symbols-card-watch");
+      if (!info || (!info.p && !info.s)) {
+        if (badge) badge.remove();
+        return;
       }
+      const host = card.querySelector(".thumbnail-section, .card-section, .wall-item-container") || card;
+      if (getComputedStyle(host).position === "static") host.style.position = "relative";
+      if (!badge) {
+        badge = document.createElement("span");
+        badge.className = "badge marker-symbols-card-watch";
+        badge.style.cssText =
+          "position:absolute;top:6px;right:6px;z-index:5;background:rgba(0,0,0,0.78);color:#fff;" +
+          "font-size:0.78em;padding:2px 6px;pointer-events:none;";
+        host.appendChild(badge);
+      }
+      badge.textContent = info.p ? `\u25B6 ${info.p}\u00D7` : `${Math.round(info.s)} s`;
+      badge.title = `Played ${info.p || 0} time${info.p === 1 ? "" : "s"}, ${formatDuration(info.s || 0)} watched` +
+        (info.l ? `, last ${ago(info.l)}` : "");
+    });
+  }
+
+  function triggerStashMarkersReload() {
+    // Reset to page 1 when changing watch filter so we don't land on an empty page.
+    try {
+      const url = new URL(window.location.href);
+      if (url.searchParams.get("p") && url.searchParams.get("p") !== "1") {
+        url.searchParams.set("p", "1");
+        window.history.replaceState(null, "", url.toString());
+      }
+    } catch (e) { /* ignore */ }
+    if (window.__APOLLO_CLIENT__ && typeof window.__APOLLO_CLIENT__.refetchQueries === "function") {
+      window.__APOLLO_CLIENT__.refetchQueries({ include: ["FindSceneMarkers"] }).catch(() => window.location.reload());
+      return;
+    }
+    window.location.reload();
+  }
+
+  // Intercepts Stash's own FindSceneMarkers GraphQL call on /scenes/markers so
+  // Plays / Last played / Sort compose seamlessly with every native Stash filter
+  // (Performers, Tags, Scene filters, Saved filters) and all native views.
+  async function interceptFindSceneMarkers(originalFetch, self, input, init) {
+    const req = JSON.parse(init.body);
+    const active = isGlobalWatchFilterActive(globalWatchState);
+    if (!active) {
+      const [watchMap, resp] = await Promise.all([loadWatchAll(), originalFetch.call(self, input, init)]);
+      resp.clone().json().then((json) => {
+        const list = json && json.data && json.data.findSceneMarkers && json.data.findSceneMarkers.scene_markers;
+        if (Array.isArray(list)) recordMarkerWatchIndex(list, watchMap);
+      }).catch(() => {});
+      return resp;
+    }
+
+    const vars = req.variables || (req.variables = {});
+    const filter = vars.filter || (vars.filter = {});
+    const origPage = Math.max(1, Number(filter.page) || 1);
+    const origPerPage = Number(filter.per_page);
+    const pageSize = origPerPage > 0 ? origPerPage : 40;
+
+    const fullReq = {
+      ...req,
+      variables: { ...vars, filter: { ...filter, page: 1, per_page: -1 } },
+    };
+
+    const [watchMap, resp] = await Promise.all([
+      loadWatchAll(),
+      originalFetch.call(self, input, { ...init, body: JSON.stringify(fullReq) }),
+    ]);
+    if (!resp.ok) return resp;
+
+    const json = await resp.clone().json();
+    const block = json && json.data && json.data.findSceneMarkers;
+    if (!block || !Array.isArray(block.scene_markers)) return resp;
+
+    const nowSec = Date.now() / 1000;
+    const f = globalWatchState;
+    let list = block.scene_markers.filter((m) => matchesGlobalWatchFilter(watchMap[String(m.id)], f, nowSec));
+
+    if (f.sort !== "default") {
+      const indexed = list.map((m, i) => ({ m, i, e: watchMap[String(m.id)] || null }));
+      const pOf = (x) => (x.e ? Number(x.e.p || 0) : 0);
+      const sOf = (x) => (x.e ? Number(x.e.s || 0) : 0);
+      const lOf = (x) => (x.e && x.e.l ? Number(x.e.l) : 0);
+      if (f.sort === "most") {
+        indexed.sort((a, b) => pOf(b) - pOf(a) || sOf(b) - sOf(a) || lOf(b) - lOf(a) || a.i - b.i);
+      } else if (f.sort === "least") {
+        indexed.sort((a, b) => pOf(a) - pOf(b) || sOf(a) - sOf(b) || a.i - b.i);
+      } else if (f.sort === "recent") {
+        indexed.sort((a, b) => lOf(b) - lOf(a) || pOf(b) - pOf(a) || a.i - b.i);
+      } else if (f.sort === "oldest") {
+        indexed.sort((a, b) => (lOf(a) || Infinity) - (lOf(b) || Infinity) || pOf(a) - pOf(b) || a.i - b.i);
+      }
+      list = indexed.map((x) => x.m);
+    }
+
+    const total = list.length;
+    const start = (origPage - 1) * pageSize;
+    const sliced = origPerPage < 0 ? list : list.slice(start, start + pageSize);
+    block.count = total;
+    block.scene_markers = sliced;
+    recordMarkerWatchIndex(sliced, watchMap);
+
+    return new Response(JSON.stringify(json), {
+      status: resp.status,
+      statusText: resp.statusText,
+      headers: resp.headers,
     });
   }
 
@@ -2007,7 +2152,7 @@
     bar.appendChild(period);
     const hint = document.createElement("span");
     hint.style.cssText = "font-size:0.8em;opacity:0.65;margin-left:auto;";
-    hint.textContent = "Click any tag to filter markers below";
+    hint.textContent = "Click any tag to filter Stash by that tag";
     bar.appendChild(hint);
     box.appendChild(bar);
 
@@ -2019,16 +2164,13 @@
       const row = document.createElement("div");
       row.style.cssText = "display:flex;align-items:center;gap:8px;font-size:0.85em;padding:2px 4px;border-radius:3px;cursor:pointer;";
       row.style.opacity = item.plays ? "1" : "0.6";
-      if (globalWatchState.tag_id && globalWatchState.tag_id === String(item.tag_id)) {
-        row.style.background = "rgba(245,166,35,0.2)";
-      }
       row.addEventListener("click", () => {
-        globalWatchState.tag_id = globalWatchState.tag_id === String(item.tag_id) ? "" : String(item.tag_id);
-        if (globalWatchState.tag_id && globalWatchState.sort === "default") globalWatchState.sort = "most";
-        globalWatchState.page = 1;
-        writeGlobalWatchFilter(globalWatchState);
-        syncGlobalWatchControls();
-        refreshGlobalWatchResults();
+        const crit = JSON.stringify({
+          type: "tags",
+          value: { items: [{ id: String(item.tag_id), label: item.name }], excluded: [] },
+          modifier: "INCLUDES",
+        });
+        window.location.href = `/scenes/markers?c=${encodeURIComponent(crit)}`;
       });
       const name = document.createElement("span");
       name.textContent = item.name;
@@ -2062,211 +2204,16 @@
       });
   }
 
-  function populateGlobalTagSelect(sel, tags) {
-    if (!sel || !tags || !tags.length) return;
-    const prev = globalWatchState.tag_id || "";
-    sel.textContent = "";
-    const anyOpt = document.createElement("option");
-    anyOpt.value = "";
-    anyOpt.textContent = "Primary tag: any";
-    sel.appendChild(anyOpt);
-    tags.forEach((t) => {
-      const o = document.createElement("option");
-      o.value = String(t.id);
-      o.textContent = `${t.name} (${t.count})`;
-      sel.appendChild(o);
-    });
-    sel.value = prev;
-  }
-
-  function syncGlobalWatchControls() {
-    const root = document.getElementById(GLOBAL_WATCH_ID);
-    if (!root) return;
-    ["plays", "last", "sort", "tag_id"].forEach((k) => {
-      const el = root.querySelector(`[data-watch-control="${k}"]`);
-      if (el) el.value = globalWatchState[k];
-    });
-    const resetBtn = root.querySelector("[data-watch-reset]");
-    if (resetBtn) resetBtn.style.display = isGlobalWatchFilterActive(globalWatchState) ? "" : "none";
-  }
-
-  function renderGlobalWatchGrid(resultsEl, data) {
-    resultsEl.textContent = "";
-    const markers = (data && data.markers) || [];
-    const total = (data && data.total) || 0;
-    const page = (data && data.page) || 1;
-    const perPage = (data && data.per_page) || 40;
-    const pages = Math.max(1, Math.ceil(total / perPage));
-
-    if (data && data.tags && data.tags.length) {
-      globalWatchKnownTags = data.tags;
-      const root = document.getElementById(GLOBAL_WATCH_ID);
-      if (root) populateGlobalTagSelect(root.querySelector('[data-watch-control="tag_id"]'), data.tags);
-    }
-
-    const meta = document.createElement("div");
-    meta.style.cssText = "display:flex;align-items:center;gap:10px;margin:8px 0 10px 0;font-size:0.9em;";
-    const countEl = document.createElement("strong");
-    countEl.textContent = `${total} marker${total === 1 ? "" : "s"}`;
-    meta.appendChild(countEl);
-    if (pages > 1) {
-      const nav = document.createElement("div");
-      nav.style.cssText = "margin-left:auto;display:flex;align-items:center;gap:6px;";
-      const prevBtn = document.createElement("button");
-      prevBtn.type = "button";
-      prevBtn.className = "btn btn-secondary btn-sm";
-      prevBtn.textContent = "\u2190 Prev";
-      prevBtn.disabled = page <= 1;
-      prevBtn.addEventListener("click", () => {
-        globalWatchState.page = Math.max(1, page - 1);
-        refreshGlobalWatchResults();
-      });
-      const pageLbl = document.createElement("span");
-      pageLbl.textContent = `Page ${page} / ${pages}`;
-      const nextBtn = document.createElement("button");
-      nextBtn.type = "button";
-      nextBtn.className = "btn btn-secondary btn-sm";
-      nextBtn.textContent = "Next \u2192";
-      nextBtn.disabled = page >= pages;
-      nextBtn.addEventListener("click", () => {
-        globalWatchState.page = Math.min(pages, page + 1);
-        refreshGlobalWatchResults();
-      });
-      nav.appendChild(prevBtn);
-      nav.appendChild(pageLbl);
-      nav.appendChild(nextBtn);
-      meta.appendChild(nav);
-    }
-    resultsEl.appendChild(meta);
-
-    if (!markers.length) {
-      const empty = document.createElement("div");
-      empty.style.cssText = "padding:24px;text-align:center;opacity:0.7;";
-      empty.textContent = "No markers match this watch filter yet.";
-      resultsEl.appendChild(empty);
-      return;
-    }
-
-    const grid = document.createElement("div");
-    grid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;";
-    markers.forEach((m) => {
-      const card = document.createElement("a");
-      const secInt = Math.floor(m.seconds || 0);
-      card.href = m.scene && m.scene.id ? `/scenes/${m.scene.id}?t=${secInt}` : "#";
-      card.style.cssText =
-        "display:flex;flex-direction:column;border-radius:6px;overflow:hidden;text-decoration:none;color:inherit;" +
-        `background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-top:3px solid ${colorFor(m.primary_tag && m.primary_tag.name)};`;
-
-      const thumbBox = document.createElement("div");
-      thumbBox.style.cssText = "position:relative;width:100%;aspect-ratio:16/9;background:#000;overflow:hidden;";
-      const img = document.createElement("img");
-      img.src = m.screenshot || "";
-      img.alt = "";
-      img.loading = "lazy";
-      img.style.cssText = "width:100%;height:100%;object-fit:cover;display:block;";
-      thumbBox.appendChild(img);
-      addPreviewOnHover(thumbBox, m);
-
-      const badge = document.createElement("span");
-      badge.className = "badge";
-      badge.style.cssText =
-        "position:absolute;top:6px;right:6px;background:rgba(0,0,0,0.78);color:#fff;font-size:0.8em;padding:3px 6px;";
-      badge.textContent = m.plays
-        ? `\u25B6 ${m.plays}\u00D7`
-        : m.seconds_watched ? `${Math.round(m.seconds_watched)} s` : "not watched";
-      badge.title = m.plays || m.seconds_watched
-        ? `Played ${m.plays} time${m.plays === 1 ? "" : "s"}, ${formatDuration(m.seconds_watched)} watched` +
-          (m.last ? `, last ${ago(m.last)}` : "")
-        : "Not watched yet";
-      thumbBox.appendChild(badge);
-
-      const ts = document.createElement("span");
-      ts.className = "badge";
-      ts.style.cssText = "position:absolute;bottom:6px;left:6px;background:rgba(0,0,0,0.75);color:#fff;font-size:0.78em;";
-      ts.textContent = formatDuration(m.seconds || 0);
-      thumbBox.appendChild(ts);
-      card.appendChild(thumbBox);
-
-      const info = document.createElement("div");
-      info.style.cssText = "padding:8px 10px;display:flex;flex-direction:column;gap:4px;";
-      const top = document.createElement("div");
-      top.style.cssText = "display:flex;align-items:center;gap:6px;";
-      if (m.primary_tag && hasCustomImage(m.primary_tag)) {
-        const ic = document.createElement("img");
-        ic.src = m.primary_tag.image_path;
-        ic.alt = "";
-        ic.style.cssText = "width:28px;height:28px;object-fit:contain;background:#fff;border-radius:3px;flex:none;";
-        top.appendChild(ic);
-      }
-      const titleEl = document.createElement("strong");
-      titleEl.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.92em;";
-      titleEl.textContent = (m.primary_tag && m.primary_tag.name) || m.title || "Marker";
-      top.appendChild(titleEl);
-      info.appendChild(top);
-
-      if (m.scene && m.scene.title) {
-        const sc = document.createElement("div");
-        sc.style.cssText = "font-size:0.8em;opacity:0.72;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
-        sc.textContent = m.scene.title;
-        info.appendChild(sc);
-      }
-
-      const sub = document.createElement("div");
-      sub.style.cssText = "font-size:0.78em;opacity:0.65;";
-      sub.textContent = m.last
-        ? `${formatDuration(m.seconds_watched)} watched \u00B7 ${ago(m.last)}`
-        : m.seconds_watched ? `${formatDuration(m.seconds_watched)} watched` : "Never played";
-      info.appendChild(sub);
-
-      card.appendChild(info);
-      grid.appendChild(card);
-    });
-    resultsEl.appendChild(grid);
-  }
-
-  function refreshGlobalWatchResults() {
-    const root = document.getElementById(GLOBAL_WATCH_ID);
-    if (!root) return;
-    const resultsEl = root.querySelector(".marker-symbols-global-results");
-    const container = root.parentElement;
-    if (!resultsEl) return;
-
-    const active = isGlobalWatchFilterActive(globalWatchState);
-    setStashNativeListHidden(container, active);
-    if (!active) {
-      resultsEl.style.display = "none";
-      resultsEl.textContent = "";
-      return;
-    }
-
-    resultsEl.style.display = "";
-    resultsEl.textContent = "Loading markers\u2026";
-    const sortArg = globalWatchState.sort === "default" ? "most" : globalWatchState.sort;
-    watchOp({
-      mode: "watch_markers",
-      plays: globalWatchState.plays,
-      last: globalWatchState.last,
-      sort: sortArg,
-      tag_id: globalWatchState.tag_id,
-      page: String(globalWatchState.page || 1),
-      per_page: "40",
-    })
-      .then((data) => renderGlobalWatchGrid(resultsEl, data))
-      .catch((err) => {
-        resultsEl.textContent = `Couldn't load watched markers: ${err.message || err}`;
-      });
-  }
-
   function mountGlobalWatchBar() {
     const existing = document.getElementById(GLOBAL_WATCH_ID);
     if (!isGlobalMarkersPage()) {
-      if (existing) {
-        setStashNativeListHidden(existing.parentElement, false);
-        existing.remove();
-      }
+      if (existing) existing.remove();
       return;
     }
-    if (existing) return;
+    if (existing) {
+      scheduleNativeCardBadges();
+      return;
+    }
 
     const toolbar = document.querySelector(".filtered-list-toolbar");
     const container = (toolbar && toolbar.parentElement) || document.querySelector(".main");
@@ -2274,16 +2221,16 @@
 
     const root = document.createElement("div");
     root.id = GLOBAL_WATCH_ID;
-    root.style.cssText = "margin:8px 16px 12px 16px;";
+    root.style.cssText = "margin:8px 16px 10px 16px;";
 
     const bar = document.createElement("div");
     bar.style.cssText =
-      "display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;border-radius:6px;" +
+      "display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:6px 10px;border-radius:6px;" +
       "background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);";
 
     const label = document.createElement("strong");
-    label.style.cssText = "font-size:0.88em;margin-right:4px;";
-    label.textContent = "Watch filter:";
+    label.style.cssText = "font-size:0.86em;margin-right:2px;";
+    label.textContent = "Watched:";
     bar.appendChild(label);
 
     const makeSelect = (key, title, options) => {
@@ -2301,41 +2248,35 @@
       sel.value = globalWatchState[key];
       sel.addEventListener("change", () => {
         globalWatchState[key] = sel.value;
-        globalWatchState.page = 1;
         writeGlobalWatchFilter(globalWatchState);
-        syncGlobalWatchControls();
-        refreshGlobalWatchResults();
+        triggerStashMarkersReload();
       });
       bar.appendChild(sel);
       return sel;
     };
 
-    makeSelect("plays", "Filter by how often a marker was played", [
+    makeSelect("plays", "Filter Stash's markers by play count", [
       ["any", "Plays: any"], ["never", "Never played"], ["1", "Played 1+"], ["3", "Played 3+"],
       ["5", "Played 5+"], ["10", "Played 10+"],
     ]);
-    makeSelect("last", "Filter by when a marker was last played", [
+    makeSelect("last", "Filter Stash's markers by when they were last played", [
       ["any", "Last played: any"], ["1", "Today"], ["7", "Last 7 days"], ["30", "Last 30 days"],
       ["old", "Older than 30 days"],
     ]);
-    const tagSel = makeSelect("tag_id", "Filter by primary tag", [["", "Primary tag: any"]]);
-    if (globalWatchKnownTags.length) populateGlobalTagSelect(tagSel, globalWatchKnownTags);
-    makeSelect("sort", "Sort watched markers", [
+    makeSelect("sort", "Sort Stash's markers by watch stats", [
       ["default", "Sort: Stash default"], ["most", "Most played"], ["least", "Least played"],
-      ["recent", "Recently played"], ["oldest", "Played longest ago"], ["newest", "Newest marker"],
+      ["recent", "Recently played"], ["oldest", "Played longest ago"],
     ]);
 
     const resetBtn = document.createElement("button");
     resetBtn.type = "button";
     resetBtn.className = "btn btn-link btn-sm";
-    resetBtn.dataset.watchReset = "1";
     resetBtn.textContent = "Reset";
     resetBtn.style.display = isGlobalWatchFilterActive(globalWatchState) ? "" : "none";
     resetBtn.addEventListener("click", () => {
       globalWatchState = defaultGlobalWatchFilter();
       writeGlobalWatchFilter(globalWatchState);
-      syncGlobalWatchControls();
-      refreshGlobalWatchResults();
+      triggerStashMarkersReload();
     });
     bar.appendChild(resetBtn);
 
@@ -2358,37 +2299,17 @@
       if (globalWatchSummaryOpen) loadGlobalWatchSummary(statsBox);
     });
 
-    const resultsEl = document.createElement("div");
-    resultsEl.className = "marker-symbols-global-results";
-    resultsEl.style.display = "none";
-
     root.appendChild(bar);
     root.appendChild(statsBox);
-    root.appendChild(resultsEl);
 
     if (toolbar && toolbar.parentElement === container) toolbar.after(root);
     else container.insertBefore(root, container.firstChild);
-
-    // Preload primary tags list for the tag dropdown.
-    if (!globalWatchKnownTags.length) {
-      watchOp({ mode: "watch_summary", days: "0" })
-        .then((summary) => {
-          const tags = ((summary && summary.items) || []).map((i) => ({ id: i.tag_id, name: i.name, count: i.markers }));
-          if (tags.length) {
-            globalWatchKnownTags = tags;
-            populateGlobalTagSelect(tagSel, tags);
-          }
-        })
-        .catch(() => {});
-    }
 
     if (globalWatchSummaryOpen) {
       statsBox.style.display = "";
       loadGlobalWatchSummary(statsBox);
     }
-    if (isGlobalWatchFilterActive(globalWatchState)) {
-      refreshGlobalWatchResults();
-    }
+    scheduleNativeCardBadges();
   }
 
   let globalWatchCheckPending = false;
@@ -3638,7 +3559,15 @@
   if (typeof window.fetch === "function" && !window.fetch.__markerSymbolsWrapped) {
     const originalFetch = window.fetch;
     const wrappedFetch = function (input, init) {
-      const tagSearch = init && typeof init.body === "string" && init.body.includes("FindTagsForSelect");
+      const bodyStr = init && typeof init.body === "string" ? init.body : "";
+      if (isGlobalMarkersPage() && bodyStr && bodyStr.includes("FindSceneMarkers") && !bodyStr.includes("runPluginOperation")) {
+        const self = this;
+        return interceptFindSceneMarkers(originalFetch, self, input, init).catch((err) => {
+          console.warn("[Marker Symbols] Watch filter fell back to Stash's own query:", err);
+          return originalFetch.call(self, input, init);
+        });
+      }
+      const tagSearch = bodyStr.includes("FindTagsForSelect");
       // With Tag Improvements answering tag searches itself, its filter hook
       // (below) applies the limits instead.
       const tagImprovements = window.TagImprovementsSearch && window.TagImprovementsSearch.handles();
