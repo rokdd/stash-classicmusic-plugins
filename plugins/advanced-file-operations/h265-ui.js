@@ -1072,6 +1072,93 @@
     }
   });
 
+  // -- repeat-scene toggle in the video player ---------------------------------
+  // Adds a Repeat Scene button directly into Video.js's control bar (works in
+  // fullscreen too), remembered per browser in localStorage. Re-applies
+  // video.loop whenever Stash loads a scene and catches `ended` in capture
+  // phase so playlist auto-advance cannot override it while repeat is on.
+
+  const REPEAT_KEY = "sceneImprovements.repeatScene";
+  const REPEAT_BTN_CLASS = "scene-improvements-repeat-btn";
+
+  function readRepeat() {
+    try { return localStorage.getItem(REPEAT_KEY) === "1"; } catch (e) { return false; }
+  }
+  function writeRepeat(on) {
+    try { localStorage.setItem(REPEAT_KEY, on ? "1" : "0"); } catch (e) { /* ignore */ }
+  }
+
+  let repeatSceneOn = readRepeat();
+
+  function findSceneVideo() {
+    return document.querySelector(".video-js video, video.vjs-tech");
+  }
+
+  function applyRepeatToVideo(video) {
+    if (!video) return;
+    if (!video.__sceneImpRepeatBound) {
+      video.__sceneImpRepeatBound = true;
+      const keepLoop = () => {
+        if (repeatSceneOn && !video.loop) video.loop = true;
+      };
+      ["loadedmetadata", "durationchange", "play"].forEach((ev) => video.addEventListener(ev, keepLoop));
+      video.addEventListener("ended", (e) => {
+        if (!repeatSceneOn) return;
+        e.stopImmediatePropagation();
+        video.currentTime = 0;
+        video.play().catch(() => {});
+      }, true);
+    }
+    video.loop = !!repeatSceneOn;
+  }
+
+  function updateRepeatButton(btn) {
+    if (!btn) return;
+    btn.classList.toggle("is-active", repeatSceneOn);
+    btn.setAttribute("aria-pressed", repeatSceneOn ? "true" : "false");
+    btn.title = repeatSceneOn
+      ? "Repeat scene: ON (click to turn off)"
+      : "Repeat scene: OFF (click to repeat this scene)";
+    btn.style.color = repeatSceneOn ? "#f5a623" : "";
+    btn.style.opacity = repeatSceneOn ? "1" : "0.75";
+  }
+
+  function syncRepeatButton() {
+    const bar = document.querySelector(".video-js .vjs-control-bar");
+    const video = findSceneVideo();
+    if (video) applyRepeatToVideo(video);
+    if (!bar) return;
+    let btn = bar.querySelector(`.${REPEAT_BTN_CLASS}`);
+    if (btn) {
+      updateRepeatButton(btn);
+      return;
+    }
+    btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `vjs-control vjs-button ${REPEAT_BTN_CLASS}`;
+    btn.style.cssText = "display:inline-flex;align-items:center;justify-content:center;cursor:pointer;width:3em;";
+    btn.innerHTML =
+      '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">' +
+      '<polyline points="17 1 21 5 17 9"></polyline>' +
+      '<path d="M3 11V9a4 4 0 0 1 4-4h14"></path>' +
+      '<polyline points="7 23 3 19 7 15"></polyline>' +
+      '<path d="M21 13v2a4 4 0 0 1-4 4H3"></path>' +
+      '<text x="12" y="14.5" text-anchor="middle" font-size="7.5" font-weight="700" stroke="none" fill="currentColor">1</text>' +
+      '</svg>';
+    btn.addEventListener("click", (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      repeatSceneOn = !repeatSceneOn;
+      writeRepeat(repeatSceneOn);
+      applyRepeatToVideo(findSceneVideo());
+      document.querySelectorAll(`.${REPEAT_BTN_CLASS}`).forEach(updateRepeatButton);
+    });
+    updateRepeatButton(btn);
+    const fs = bar.querySelector(".vjs-fullscreen-control");
+    if (fs) bar.insertBefore(btn, fs);
+    else bar.appendChild(btn);
+  }
+
   // -- wiring -----------------------------------------------------------------
 
   function debounce(fn, ms) {
@@ -1099,12 +1186,14 @@
     setTimeout(() => {
       syncPending = false;
       if (syncStashMenu()) removeAnyExistingButtons();
+      try { syncRepeatButton(); } catch (e) { /* never throw into Stash */ }
     }, 100);
   }).observe(document.body, { childList: true, subtree: true });
 
   const onLocationChange = () => {
     removeAnyExistingButtons();
     if (!syncStashMenu()) scheduleFallbackCheck();
+    try { syncRepeatButton(); } catch (e) { /* never throw into Stash */ }
   };
   if (window.PluginApi && window.PluginApi.Event && typeof window.PluginApi.Event.addEventListener === "function") {
     window.PluginApi.Event.addEventListener("stash:location", onLocationChange);
