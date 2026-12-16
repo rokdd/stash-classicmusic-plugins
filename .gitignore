@@ -32,3 +32,6 @@ CLAUDE.local.md
 # Decision log kept next to DEV.md (personal)
 .claude/decisions.md
 /.secrets/
+
+# Marker Improvements: fallback watch statistics (when Stash has no generated folder)
+.watch.json

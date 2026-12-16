@@ -1269,6 +1269,7 @@
     combineModifierIcons = settings.disableIconCombine !== true;
     hideCombinedModifiers = settings.hideCombinedModifiers === true;
     quickModifierTagsRaw = settings.quickModifierTags != null ? String(settings.quickModifierTags) : "";
+    watchTrackingOff = settings.disableWatchTracking === true;
     quickBarTagCache = null;
     quickBarCatalogData = null;
     quickBarHasTags = false;
@@ -1553,6 +1554,10 @@
     now.textContent = "▶ Playing";
     now.style.cssText = `background:${CURRENT_COLOR};color:#000;flex:none;`;
     head.appendChild(now);
+    const watched = document.createElement("span");
+    watched.className = "badge marker-symbols-watch";
+    watched.style.cssText = "flex:none;background:rgba(255,255,255,0.12);color:inherit;";
+    head.appendChild(watched);
     const edit = document.createElement("button");
     edit.type = "button";
     edit.className = "btn btn-link btn-sm marker-symbols-edit";
@@ -1738,7 +1743,10 @@
     header.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:8px;";
     const heading = document.createElement("strong");
     heading.textContent = `${timelineMarkers.length} marker${timelineMarkers.length === 1 ? "" : "s"}`;
+    heading.className = "marker-symbols-heading";
+    heading.dataset.total = String(timelineMarkers.length);
     header.appendChild(heading);
+    header.appendChild(buildWatchControls());
     const toggle = document.createElement("button");
     toggle.type = "button";
     toggle.className = "btn btn-secondary btn-sm";
@@ -1746,7 +1754,13 @@
     header.appendChild(toggle);
     view.appendChild(header);
 
+    const statsBox = document.createElement("div");
+    statsBox.className = "marker-symbols-watch-stats";
+    statsBox.style.cssText = "display:none;margin-bottom:10px;padding:8px;border-radius:4px;background:rgba(255,255,255,0.04);";
+    view.appendChild(statsBox);
+
     const body = document.createElement("div");
+    body.className = "marker-symbols-list";
     timelineMarkers.forEach((m) => body.appendChild(buildMarkerRow(m)));
     view.appendChild(body);
 
@@ -1765,6 +1779,7 @@
     placeTimeline(panel, view);
     updateTimelineProgress();
     hideStashMarkerList(panel);
+    refreshWatchBadges();
   }
 
   // Puts the list right after Stash's "Create Marker" button, so the button
@@ -1832,6 +1847,335 @@
     }
   }
 
+  // -- watch statistics ------------------------------------------------------------
+  //
+  // While the scene's video plays, the seconds are counted for the marker
+  // that is playing (the one that started last, if several overlap). A marker
+  // counts as played once per visit after a minute of it (or half of a
+  // shorter one). The numbers go to this plugin's Python side every half
+  // minute and when the page goes (marker_watch.py keeps them), and show on
+  // every row of the marker list — where the list can also be filtered and
+  // sorted by them, and summed up per primary tag (Stats button).
+
+  const WATCH_FILTER_KEY = "markerImprovements.watchFilter";
+  const WATCH_FLUSH_MS = 30000;
+  let watchTrackingOff = false;
+  let watchStats = {}; // marker id -> { plays, seconds, last (epoch seconds) }
+  let watchStatsScene = null;
+  const watchTracker = { scene: null, last: null, pending: {}, counted: new Set(), watched: {} };
+
+  function watchOp(args, keepalive) {
+    return fetch("graphql", {
+      method: "POST",
+      credentials: "include",
+      keepalive: !!keepalive,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: "mutation($plugin_id: ID!, $args: Map) { runPluginOperation(plugin_id: $plugin_id, args: $args) }",
+        variables: { plugin_id: PLUGIN_ID, args },
+      }),
+    })
+      .then((r) => r.json())
+      .then((json) => {
+        if (json.errors) throw new Error(json.errors.map((e) => e.message).join("; "));
+        return json.data.runPluginOperation;
+      });
+  }
+
+  function loadWatchStats(sceneId) {
+    if (!sceneId) return;
+    watchStatsScene = sceneId;
+    watchOp({ mode: "watch_stats", scene_id: sceneId })
+      .then((stats) => {
+        if (watchStatsScene !== sceneId) return;
+        const merged = stats && typeof stats === "object" ? stats : {};
+        // Keep what was counted here since the request went out.
+        Object.keys(watchTracker.pending).forEach((id) => {
+          const p = watchTracker.pending[id];
+          const s = merged[id] || (merged[id] = { plays: 0, seconds: 0, last: null });
+          s.seconds += p.seconds;
+          if (p.play) s.plays += 1;
+        });
+        watchStats = merged;
+        refreshWatchBadges();
+      })
+      .catch(() => {}); // no numbers yet (or no backend): rows just show "not watched"
+  }
+
+  function flushWatch(leaving) {
+    const plays = watchTracker.pending;
+    if (!Object.keys(plays).length) return;
+    watchTracker.pending = {};
+    watchOp({ mode: "watch_add", plays: JSON.stringify(plays) }, leaving).catch((err) => {
+      console.warn("[Marker Symbols] Couldn't save the watch statistics:", err);
+      Object.keys(plays).forEach((id) => {
+        const back = watchTracker.pending[id] || (watchTracker.pending[id] = { seconds: 0, play: false, scene: plays[id].scene });
+        back.seconds += plays[id].seconds;
+        back.play = back.play || plays[id].play;
+      });
+    });
+  }
+
+  function trackWatch() {
+    if (watchTrackingOff) return;
+    const id = currentSceneId();
+    if (id !== watchTracker.scene) {
+      flushWatch();
+      watchTracker.scene = id;
+      watchTracker.last = null;
+      watchTracker.counted = new Set();
+      watchTracker.watched = {};
+      return;
+    }
+    if (!id || timelineSceneId !== id || !timelineMarkers.length) return;
+    const video = findVideoEl();
+    if (!video || video.paused || video.seeking || video.ended) {
+      watchTracker.last = null;
+      return;
+    }
+    const t = video.currentTime;
+    const step = watchTracker.last == null ? 0 : t - watchTracker.last;
+    watchTracker.last = t;
+    if (step <= 0 || step > 5) return; // a jump, not playing
+    const playing = timelineMarkers.filter((m) => t >= m.start && t < m.end);
+    if (!playing.length) return;
+    const m = playing[playing.length - 1];
+    const mid = String(m.id);
+    const p = watchTracker.pending[mid] || (watchTracker.pending[mid] = { seconds: 0, play: false, scene: id });
+    p.seconds += step;
+    watchTracker.watched[mid] = (watchTracker.watched[mid] || 0) + step;
+    const s = watchStats[mid] || (watchStats[mid] = { plays: 0, seconds: 0, last: null });
+    s.seconds += step;
+    s.last = Math.floor(Date.now() / 1000);
+    const needed = Math.min(60, Math.max(5, (m.end - m.start) / 2));
+    if (!watchTracker.counted.has(mid) && watchTracker.watched[mid] >= needed) {
+      watchTracker.counted.add(mid);
+      p.play = true;
+      s.plays += 1;
+      refreshWatchBadges();
+    }
+  }
+
+  setInterval(() => { try { trackWatch(); } catch (e) { /* never into Stash's page */ } }, 1000);
+  setInterval(() => flushWatch(), WATCH_FLUSH_MS);
+  window.addEventListener("pagehide", () => flushWatch(true));
+
+  function ago(epochSeconds) {
+    const diff = Math.max(0, Date.now() / 1000 - epochSeconds);
+    if (diff < 90) return "just now";
+    if (diff < 3600) return `${Math.round(diff / 60)} min ago`;
+    if (diff < 86400) return `${Math.round(diff / 3600)} h ago`;
+    const days = Math.round(diff / 86400);
+    return days === 1 ? "yesterday" : `${days} days ago`;
+  }
+
+  // The badge on every row of the marker list, and the data the filter uses.
+  function refreshWatchBadges() {
+    const view = document.getElementById(TIMELINE_ID);
+    if (!view) return;
+    view.querySelectorAll(".marker-symbols-row").forEach((row) => {
+      const s = watchStats[row.dataset.markerId];
+      const plays = s ? s.plays : 0;
+      const last = s && s.last ? s.last : 0;
+      row.dataset.watchPlays = String(plays);
+      row.dataset.watchLast = String(last);
+      const badge = row.querySelector(".marker-symbols-watch");
+      if (!badge) return;
+      badge.textContent = plays ? `\u25B6 ${plays}\u00D7` : s && s.seconds ? `${Math.round(s.seconds)} s` : "not watched";
+      badge.style.opacity = plays ? "1" : "0.55";
+      badge.title = s
+        ? `Played ${plays} time${plays === 1 ? "" : "s"}, ${formatDuration(s.seconds)} watched in total` +
+          (last ? `, last ${ago(last)}` : "")
+        : "Not watched yet";
+    });
+    applyWatchFilter();
+  }
+
+  function readWatchFilter() {
+    try {
+      return { plays: "any", last: "any", sort: "time", ...JSON.parse(localStorage.getItem(WATCH_FILTER_KEY) || "{}") };
+    } catch (e) {
+      return { plays: "any", last: "any", sort: "time" };
+    }
+  }
+
+  function writeWatchFilter(filter) {
+    try {
+      localStorage.setItem(WATCH_FILTER_KEY, JSON.stringify(filter));
+    } catch (e) {
+      // Not remembered this time — nothing else depends on it.
+    }
+  }
+
+  function watchRowVisible(row, filter) {
+    const plays = Number(row.dataset.watchPlays || 0);
+    const last = Number(row.dataset.watchLast || 0);
+    if (filter.plays === "never" && plays > 0) return false;
+    if (/^\d+$/.test(filter.plays) && plays < Number(filter.plays)) return false;
+    const age = last ? (Date.now() / 1000 - last) / 86400 : Infinity;
+    if (filter.last === "old") return last > 0 && age > 30;
+    if (/^\d+$/.test(filter.last)) return age <= Number(filter.last);
+    return true;
+  }
+
+  function applyWatchFilter() {
+    const view = document.getElementById(TIMELINE_ID);
+    if (!view) return;
+    const filter = readWatchFilter();
+    const rows = Array.from(view.querySelectorAll(".marker-symbols-list > .marker-symbols-row"));
+    let shown = 0;
+    rows.forEach((row) => {
+      const visible = watchRowVisible(row, filter);
+      row.style.display = visible ? "flex" : "none";
+      if (visible) shown++;
+    });
+    const heading = view.querySelector(".marker-symbols-heading");
+    if (heading) {
+      const total = Number(heading.dataset.total || rows.length);
+      heading.textContent = shown === total
+        ? `${total} marker${total === 1 ? "" : "s"}`
+        : `${shown} of ${total} markers`;
+    }
+    // Sorting moves the rows; not while an edit form sits under one of them.
+    if (movedForm) return;
+    const list = view.querySelector(".marker-symbols-list");
+    const num = (row, key) => Number(row.dataset[key] || 0);
+    const order = {
+      time: (a, b) => num(a, "markerIndex") - num(b, "markerIndex"),
+      most: (a, b) => num(b, "watchPlays") - num(a, "watchPlays") || num(a, "markerIndex") - num(b, "markerIndex"),
+      least: (a, b) => num(a, "watchPlays") - num(b, "watchPlays") || num(a, "markerIndex") - num(b, "markerIndex"),
+      recent: (a, b) => num(b, "watchLast") - num(a, "watchLast") || num(a, "markerIndex") - num(b, "markerIndex"),
+      oldest: (a, b) => (num(a, "watchLast") || Infinity) - (num(b, "watchLast") || Infinity) || num(a, "markerIndex") - num(b, "markerIndex"),
+    }[filter.sort] || null;
+    if (!list || !order) return;
+    const sorted = rows.slice().sort(order);
+    if (sorted.some((row, i) => row !== rows[i])) sorted.forEach((row) => list.appendChild(row));
+  }
+
+  function buildWatchControls() {
+    const wrap = document.createElement("div");
+    wrap.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;";
+    const filter = readWatchFilter();
+    const select = (key, label, options) => {
+      const el = document.createElement("select");
+      el.className = "form-control form-control-sm";
+      el.style.cssText = "width:auto;height:auto;padding:1px 4px;";
+      el.title = label;
+      options.forEach(([value, text]) => {
+        const o = document.createElement("option");
+        o.value = value;
+        o.textContent = text;
+        el.appendChild(o);
+      });
+      el.value = filter[key];
+      el.addEventListener("change", () => {
+        const next = readWatchFilter();
+        next[key] = el.value;
+        writeWatchFilter(next);
+        applyWatchFilter();
+      });
+      wrap.appendChild(el);
+      return el;
+    };
+    select("plays", "Filter by how often a marker was played", [
+      ["any", "Plays: any"], ["never", "Never played"], ["1", "Played 1+"], ["3", "Played 3+"],
+      ["5", "Played 5+"], ["10", "Played 10+"],
+    ]);
+    select("last", "Filter by when a marker was last played", [
+      ["any", "Last played: any"], ["1", "Today"], ["7", "Last 7 days"], ["30", "Last 30 days"],
+      ["old", "Older than 30 days"],
+    ]);
+    select("sort", "Sort the markers", [
+      ["time", "Sort: time"], ["most", "Most played"], ["least", "Least played"],
+      ["recent", "Recently played"], ["oldest", "Played longest ago"],
+    ]);
+    const stats = document.createElement("button");
+    stats.type = "button";
+    stats.className = "btn btn-secondary btn-sm";
+    stats.textContent = "Stats";
+    stats.title = "Which primary tags were played most and least, over the whole library";
+    stats.addEventListener("click", () => toggleWatchSummary());
+    wrap.appendChild(stats);
+    return wrap;
+  }
+
+  let watchSummaryDays = 0;
+
+  function toggleWatchSummary() {
+    const box = document.querySelector(`#${TIMELINE_ID} .marker-symbols-watch-stats`);
+    if (!box) return;
+    if (box.style.display !== "none") {
+      box.style.display = "none";
+      return;
+    }
+    box.style.display = "";
+    loadWatchSummary(box);
+  }
+
+  function loadWatchSummary(box) {
+    box.textContent = "Loading\u2026";
+    watchOp({ mode: "watch_summary", days: String(watchSummaryDays) })
+      .then((summary) => renderWatchSummary(box, summary))
+      .catch((err) => {
+        box.textContent = `Couldn't load the statistics: ${err.message || err}`;
+      });
+  }
+
+  function renderWatchSummary(box, summary) {
+    box.textContent = "";
+    const bar = document.createElement("div");
+    bar.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:8px;";
+    const title = document.createElement("strong");
+    title.textContent = "Plays per primary tag";
+    bar.appendChild(title);
+    const period = document.createElement("select");
+    period.className = "form-control form-control-sm";
+    period.style.cssText = "width:auto;height:auto;padding:1px 4px;";
+    [["0", "All time"], ["30", "Last 30 days"], ["7", "Last 7 days"]].forEach(([value, text]) => {
+      const o = document.createElement("option");
+      o.value = value;
+      o.textContent = text;
+      period.appendChild(o);
+    });
+    period.value = String(watchSummaryDays);
+    period.addEventListener("change", () => {
+      watchSummaryDays = Number(period.value);
+      loadWatchSummary(box);
+    });
+    bar.appendChild(period);
+    box.appendChild(bar);
+
+    const items = (summary && summary.items) || [];
+    const max = Math.max(1, ...items.map((i) => i.plays));
+    const list = document.createElement("div");
+    list.style.cssText = "max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;";
+    items.forEach((item) => {
+      const row = document.createElement("div");
+      row.style.cssText = "display:flex;align-items:center;gap:8px;font-size:0.85em;";
+      row.style.opacity = item.plays ? "1" : "0.55";
+      const name = document.createElement("span");
+      name.textContent = item.name;
+      name.title = item.name;
+      name.style.cssText = "width:180px;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      const track = document.createElement("div");
+      track.style.cssText = "flex:1;min-width:40px;height:10px;background:rgba(255,255,255,0.08);border-radius:2px;";
+      const fill = document.createElement("div");
+      fill.style.cssText =
+        `height:100%;width:${Math.round((item.plays / max) * 100)}%;border-radius:2px;background:${colorFor(item.name)};`;
+      track.appendChild(fill);
+      const text = document.createElement("span");
+      text.style.cssText = "flex:none;min-width:200px;text-align:right;";
+      text.textContent = `${item.plays}\u00D7 \u00B7 ${formatDuration(item.seconds)} \u00B7 ` +
+        `${item.markers} marker${item.markers === 1 ? "" : "s"}` +
+        (item.never ? ` (${item.never} never) ` : " ") + (item.last ? `\u00B7 ${ago(item.last)}` : "");
+      row.appendChild(name);
+      row.appendChild(track);
+      row.appendChild(text);
+      list.appendChild(row);
+    });
+    box.appendChild(list);
+  }
+
   // -- the list follows playback ------------------------------------------------
   //
   // When a new marker starts playing, its row scrolls to the middle of the
@@ -1893,6 +2237,7 @@
     timelineMarkers = prepareTimeline(markers);
     ensureStyleSheet();
     timelineSceneId = currentSceneId();
+    loadWatchStats(timelineSceneId);
     const video = findVideoEl();
     if (video) ensureTimelineTracking(video);
     renderTimeline();
