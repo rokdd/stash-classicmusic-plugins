@@ -1072,17 +1072,16 @@
     }
   });
 
-  // -- unified Loop menu in the video player -----------------------------------
-  // Replaces the crowded right-side A-B loop buttons + adds Repeat Scene into
-  // one compact Loop menu button (↻) placed near the left of Video.js's control
-  // bar (right after the time display, so it's never clipped). Works in
-  // fullscreen too. Moving Video.js's real .abLoopButton DOM nodes into the
-  // popup preserves all of their native click/right-click handlers and live
-  // timestamp updates.
+  // -- unified Playback menu in the video player -------------------------------
+  // Groups Repeat Scene, Playback Speed, Auto-start/Resume (.vjs-autostart-button)
+  // and A-B Loop (.abLoopButton) into one compact menu button (↻) placed near
+  // the left of Video.js's control bar (right after the time display, so it's
+  // never clipped). Works in fullscreen too.
 
   const REPEAT_KEY = "sceneImprovements.repeatScene";
   const LOOP_MENU_CLASS = "scene-improvements-loop-menu";
   const LOOP_POPUP_CLASS = "scene-improvements-loop-popup";
+  const SPEED_STEPS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 
   function readRepeat() {
     try { return localStorage.getItem(REPEAT_KEY) === "1"; } catch (e) { return false; }
@@ -1098,10 +1097,12 @@
     const st = document.createElement("style");
     st.id = "scene-improvements-loop-style";
     st.textContent = [
+      // Hide Video.js's own playback-rate button on the bar (moved into our menu).
+      ".video-js .vjs-control-bar > .vjs-playback-rate { display: none !important; }",
       `.${LOOP_MENU_CLASS} { position: relative; display: inline-flex; align-items: center; justify-content: center; width: 3em; }`,
-      `.${LOOP_MENU_CLASS} > button { display: inline-flex; align-items: center; justify-content: center; width: 100%; height: 100%; cursor: pointer; background: none; border: 0; color: inherit; padding: 0; }`,
+      `.${LOOP_MENU_CLASS} > button { display: inline-flex; align-items: center; justify-content: center; gap: 2px; width: 100%; height: 100%; cursor: pointer; background: none; border: 0; color: inherit; padding: 0; }`,
       `.${LOOP_POPUP_CLASS} { display: none; position: absolute; bottom: 100%; left: 0; margin-bottom: 8px; z-index: 60;` +
-        " min-width: 220px; padding: 8px 10px; border-radius: 6px; background: rgba(20, 26, 33, 0.96);" +
+        " min-width: 245px; padding: 9px 10px; border-radius: 6px; background: rgba(20, 26, 33, 0.96);" +
         " border: 1px solid rgba(255,255,255,0.18); box-shadow: 0 6px 20px rgba(0,0,0,0.65); color: #f5f8fa;" +
         " font-size: 12px; line-height: 1.3; text-align: left; white-space: nowrap; }",
       `.${LOOP_MENU_CLASS}.is-open .${LOOP_POPUP_CLASS} { display: flex; flex-direction: column; gap: 8px; }`,
@@ -1112,13 +1113,19 @@
       `.${LOOP_POPUP_CLASS} .si-loop-row.is-on { border-color: #f5a623; background: rgba(245,166,35,0.2); color: #ffd080; font-weight: 600; }`,
       `.${LOOP_POPUP_CLASS} .si-loop-sep { border-top: 1px solid rgba(255,255,255,0.14); padding-top: 6px; display: flex; flex-direction: column; gap: 5px; }`,
       `.${LOOP_POPUP_CLASS} .si-loop-lbl { font-size: 11px; opacity: 0.7; }`,
+      `.${LOOP_POPUP_CLASS} .si-speed-grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 4px; }`,
+      `.${LOOP_POPUP_CLASS} .si-speed-btn { padding: 4px 4px; border-radius: 4px; background: rgba(255,255,255,0.08);` +
+        " border: 1px solid rgba(255,255,255,0.16); color: #f5f8fa; font-size: 11px; cursor: pointer; text-align: center; }",
+      `.${LOOP_POPUP_CLASS} .si-speed-btn:hover { background: rgba(255,255,255,0.18); }`,
+      `.${LOOP_POPUP_CLASS} .si-speed-btn.is-on { border-color: #f5a623; background: rgba(245,166,35,0.24); color: #ffd080; font-weight: 600; }`,
       `.${LOOP_POPUP_CLASS} .si-loop-ab { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; }`,
-      `.${LOOP_POPUP_CLASS} .si-loop-ab .abLoopButton { position: static !important; width: auto !important; height: auto !important;` +
+      `.${LOOP_POPUP_CLASS} .si-loop-ab .abLoopButton, .${LOOP_POPUP_CLASS} .si-autostart-slot .vjs-autostart-button { position: static !important; width: auto !important; height: auto !important;` +
         " min-width: 34px; padding: 4px 8px !important; border-radius: 4px !important; line-height: 1.2 !important;" +
         " background: rgba(255,255,255,0.09) !important; border: 1px solid rgba(255,255,255,0.18) !important;" +
-        " color: #f5f8fa !important; font-size: 12px !important; display: inline-flex !important; align-items: center; justify-content: center; }",
-      `.${LOOP_POPUP_CLASS} .si-loop-ab .abLoopButton:hover { background: rgba(255,255,255,0.2) !important; }`,
-      `.${LOOP_POPUP_CLASS} .si-loop-ab .abLoopButton.vjs-control-text, .${LOOP_POPUP_CLASS} .si-loop-ab .abLoopButton .vjs-control-text { position: static !important; clip: auto !important; width: auto !important; height: auto !important; overflow: visible !important; }`,
+        " color: #f5f8fa !important; font-size: 12px !important; display: inline-flex !important; align-items: center; justify-content: center; gap: 6px; }",
+      `.${LOOP_POPUP_CLASS} .si-autostart-slot .vjs-autostart-button { width: 100% !important; justify-content: flex-start; padding: 5px 8px !important; }`,
+      `.${LOOP_POPUP_CLASS} .si-loop-ab .abLoopButton:hover, .${LOOP_POPUP_CLASS} .si-autostart-slot .vjs-autostart-button:hover { background: rgba(255,255,255,0.2) !important; }`,
+      `.${LOOP_POPUP_CLASS} .si-loop-ab .abLoopButton .vjs-control-text, .${LOOP_POPUP_CLASS} .si-autostart-slot .vjs-autostart-button .vjs-control-text { position: static !important; clip: auto !important; width: auto !important; height: auto !important; overflow: visible !important; }`,
     ].join("\n");
     document.head.appendChild(st);
   }
@@ -1135,6 +1142,9 @@
         if (repeatSceneOn && !video.loop) video.loop = true;
       };
       ["loadedmetadata", "durationchange", "play"].forEach((ev) => video.addEventListener(ev, keepLoop));
+      video.addEventListener("ratechange", () => {
+        document.querySelectorAll(`.${LOOP_MENU_CLASS}`).forEach(updateLoopMenuUI);
+      });
       video.addEventListener("ended", (e) => {
         if (!repeatSceneOn) return;
         e.stopImmediatePropagation();
@@ -1147,20 +1157,28 @@
 
   function updateLoopMenuUI(wrap) {
     if (!wrap) return;
+    const video = findSceneVideo();
+    const rate = video ? Number(video.playbackRate || 1) : 1;
     const trigger = wrap.querySelector(":scope > button");
     const repRow = wrap.querySelector(".si-loop-row");
     const abActive = !!wrap.querySelector(".abLoopButton.enabled, .abLoopButton.vjs-abloop-enabled");
     if (trigger) {
-      const lit = repeatSceneOn || abActive;
+      const lit = repeatSceneOn || abActive || Math.abs(rate - 1) > 0.01;
       trigger.style.color = lit ? "#f5a623" : "";
       trigger.style.opacity = lit ? "1" : "0.8";
-      trigger.title = repeatSceneOn ? "Loop options (Repeat scene: ON)" : "Loop options (Repeat scene & A-B loop)";
+      const parts = [];
+      if (repeatSceneOn) parts.push("Repeat: ON");
+      if (Math.abs(rate - 1) > 0.01) parts.push(`${rate}x`);
+      trigger.title = parts.length ? `Playback options (${parts.join(", ")})` : "Playback options (Repeat, Speed, Auto-start, A-B Loop)";
     }
     if (repRow) {
       repRow.classList.toggle("is-on", repeatSceneOn);
       const st = repRow.querySelector(".si-loop-state");
       if (st) st.textContent = repeatSceneOn ? "ON" : "OFF";
     }
+    wrap.querySelectorAll(".si-speed-btn").forEach((b) => {
+      b.classList.toggle("is-on", Math.abs(Number(b.dataset.rate) - rate) < 0.01);
+    });
   }
 
   function syncRepeatButton() {
@@ -1196,6 +1214,7 @@
       popup.className = LOOP_POPUP_CLASS;
       popup.addEventListener("click", (e) => e.stopPropagation());
 
+      // 1. Repeat scene toggle
       const repRow = document.createElement("button");
       repRow.type = "button";
       repRow.className = "si-loop-row";
@@ -1210,8 +1229,49 @@
       });
       popup.appendChild(repRow);
 
+      // 2. Playback speed pills
+      const spdSection = document.createElement("div");
+      spdSection.className = "si-loop-sep";
+      const spdLbl = document.createElement("div");
+      spdLbl.className = "si-loop-lbl";
+      spdLbl.textContent = "Speed";
+      const spdGrid = document.createElement("div");
+      spdGrid.className = "si-speed-grid";
+      SPEED_STEPS.forEach((r) => {
+        const b = document.createElement("button");
+        b.type = "button";
+        b.className = "si-speed-btn";
+        b.dataset.rate = String(r);
+        b.textContent = `${r}\u00D7`;
+        b.addEventListener("click", (e) => {
+          e.preventDefault();
+          e.stopPropagation();
+          const v = findSceneVideo();
+          if (v) v.playbackRate = r;
+          document.querySelectorAll(`.${LOOP_MENU_CLASS}`).forEach(updateLoopMenuUI);
+        });
+        spdGrid.appendChild(b);
+      });
+      spdSection.appendChild(spdLbl);
+      spdSection.appendChild(spdGrid);
+      popup.appendChild(spdSection);
+
+      // 3. Auto-start / Resume button slot
+      const autoSection = document.createElement("div");
+      autoSection.className = "si-loop-sep si-autostart-section";
+      autoSection.style.display = "none";
+      const autoLbl = document.createElement("div");
+      autoLbl.className = "si-loop-lbl";
+      autoLbl.textContent = "Auto-start / Resume";
+      const autoSlot = document.createElement("div");
+      autoSlot.className = "si-autostart-slot";
+      autoSection.appendChild(autoLbl);
+      autoSection.appendChild(autoSlot);
+      popup.appendChild(autoSection);
+
+      // 4. A-B Loop controls slot
       const abSection = document.createElement("div");
-      abSection.className = "si-loop-sep";
+      abSection.className = "si-loop-sep si-ab-section";
       abSection.style.display = "none";
       const abLbl = document.createElement("div");
       abLbl.className = "si-loop-lbl";
@@ -1235,17 +1295,22 @@
       else bar.insertBefore(wrap, bar.firstChild);
     }
 
-    // Move any Video.js .abLoopButton controls from the bar into our popup's A-B Loop section.
-    const abSection = wrap.querySelector(".si-loop-sep");
+    // Move Stash's .vjs-autostart-button (Auto-start / Resume) and .abLoopButton
+    // controls from the bar into our popup.
+    const autoSection = wrap.querySelector(".si-autostart-section");
+    const autoSlot = wrap.querySelector(".si-autostart-slot");
+    const abSection = wrap.querySelector(".si-ab-section");
     const abRow = wrap.querySelector(".si-loop-ab");
-    if (abRow) {
-      Array.from(bar.children).forEach((el) => {
-        if (el !== wrap && el.classList && el.classList.contains("abLoopButton")) {
-          abRow.appendChild(el);
-        }
-      });
-      if (abSection) abSection.style.display = abRow.children.length ? "" : "none";
-    }
+    Array.from(bar.children).forEach((el) => {
+      if (el === wrap || !el.classList) return;
+      if (autoSlot && el.classList.contains("vjs-autostart-button")) {
+        autoSlot.appendChild(el);
+      } else if (abRow && el.classList.contains("abLoopButton")) {
+        abRow.appendChild(el);
+      }
+    });
+    if (autoSection && autoSlot) autoSection.style.display = autoSlot.children.length ? "" : "none";
+    if (abSection && abRow) abSection.style.display = abRow.children.length ? "" : "none";
 
     updateLoopMenuUI(wrap);
   }
