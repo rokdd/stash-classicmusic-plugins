@@ -1554,10 +1554,6 @@
     now.textContent = "▶ Playing";
     now.style.cssText = `background:${CURRENT_COLOR};color:#000;flex:none;`;
     head.appendChild(now);
-    const watched = document.createElement("span");
-    watched.className = "badge marker-symbols-watch";
-    watched.style.cssText = "flex:none;background:rgba(255,255,255,0.12);color:inherit;";
-    head.appendChild(watched);
     const edit = document.createElement("button");
     edit.type = "button";
     edit.className = "btn btn-link btn-sm marker-symbols-edit";
@@ -1743,10 +1739,7 @@
     header.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:8px;";
     const heading = document.createElement("strong");
     heading.textContent = `${timelineMarkers.length} marker${timelineMarkers.length === 1 ? "" : "s"}`;
-    heading.className = "marker-symbols-heading";
-    heading.dataset.total = String(timelineMarkers.length);
     header.appendChild(heading);
-    header.appendChild(buildWatchControls());
     const toggle = document.createElement("button");
     toggle.type = "button";
     toggle.className = "btn btn-secondary btn-sm";
@@ -1754,13 +1747,7 @@
     header.appendChild(toggle);
     view.appendChild(header);
 
-    const statsBox = document.createElement("div");
-    statsBox.className = "marker-symbols-watch-stats";
-    statsBox.style.cssText = "display:none;margin-bottom:10px;padding:8px;border-radius:4px;background:rgba(255,255,255,0.04);";
-    view.appendChild(statsBox);
-
     const body = document.createElement("div");
-    body.className = "marker-symbols-list";
     timelineMarkers.forEach((m) => body.appendChild(buildMarkerRow(m)));
     view.appendChild(body);
 
@@ -1779,7 +1766,6 @@
     placeTimeline(panel, view);
     updateTimelineProgress();
     hideStashMarkerList(panel);
-    refreshWatchBadges();
   }
 
   // Puts the list right after Stash's "Create Marker" button, so the button
@@ -1847,22 +1833,25 @@
     }
   }
 
-  // -- watch statistics ------------------------------------------------------------
+  // -- watch statistics (tracking on scenes, UI on the global Markers page) ----
   //
-  // While the scene's video plays, the seconds are counted for the marker
-  // that is playing (the one that started last, if several overlap). A marker
-  // counts as played once per visit after a minute of it (or half of a
-  // shorter one). The numbers go to this plugin's Python side every half
-  // minute and when the page goes (marker_watch.py keeps them), and show on
-  // every row of the marker list — where the list can also be filtered and
-  // sorted by them, and summed up per primary tag (Stats button).
+  // While a scene's video plays, seconds are counted silently for the marker
+  // playing right now (the one that started last if several overlap). A marker
+  // counts as played once per visit after a minute of it (or half of a shorter
+  // one). The numbers go to marker_watch.py every 30 s and when leaving the
+  // page. Filtering, sorting and per-tag stats live exclusively on Stash's
+  // global Markers page (/scenes/markers), keeping the scene's Markers tab
+  // uncluttered.
 
-  const WATCH_FILTER_KEY = "markerImprovements.watchFilter";
+  const GLOBAL_WATCH_ID = "marker-symbols-global-watch";
+  const WATCH_FILTER_KEY = "markerImprovements.globalWatchFilter";
   const WATCH_FLUSH_MS = 30000;
   let watchTrackingOff = false;
-  let watchStats = {}; // marker id -> { plays, seconds, last (epoch seconds) }
-  let watchStatsScene = null;
   const watchTracker = { scene: null, last: null, pending: {}, counted: new Set(), watched: {} };
+
+  function isGlobalMarkersPage() {
+    return /^\/scenes\/markers(\/|$)/.test(window.location.pathname);
+  }
 
   function watchOp(args, keepalive) {
     return fetch("graphql", {
@@ -1880,26 +1869,6 @@
         if (json.errors) throw new Error(json.errors.map((e) => e.message).join("; "));
         return json.data.runPluginOperation;
       });
-  }
-
-  function loadWatchStats(sceneId) {
-    if (!sceneId) return;
-    watchStatsScene = sceneId;
-    watchOp({ mode: "watch_stats", scene_id: sceneId })
-      .then((stats) => {
-        if (watchStatsScene !== sceneId) return;
-        const merged = stats && typeof stats === "object" ? stats : {};
-        // Keep what was counted here since the request went out.
-        Object.keys(watchTracker.pending).forEach((id) => {
-          const p = watchTracker.pending[id];
-          const s = merged[id] || (merged[id] = { plays: 0, seconds: 0, last: null });
-          s.seconds += p.seconds;
-          if (p.play) s.plays += 1;
-        });
-        watchStats = merged;
-        refreshWatchBadges();
-      })
-      .catch(() => {}); // no numbers yet (or no backend): rows just show "not watched"
   }
 
   function flushWatch(leaving) {
@@ -1944,15 +1913,10 @@
     const p = watchTracker.pending[mid] || (watchTracker.pending[mid] = { seconds: 0, play: false, scene: id });
     p.seconds += step;
     watchTracker.watched[mid] = (watchTracker.watched[mid] || 0) + step;
-    const s = watchStats[mid] || (watchStats[mid] = { plays: 0, seconds: 0, last: null });
-    s.seconds += step;
-    s.last = Math.floor(Date.now() / 1000);
     const needed = Math.min(60, Math.max(5, (m.end - m.start) / 2));
     if (!watchTracker.counted.has(mid) && watchTracker.watched[mid] >= needed) {
       watchTracker.counted.add(mid);
       p.play = true;
-      s.plays += 1;
-      refreshWatchBadges();
     }
   }
 
@@ -1969,205 +1933,118 @@
     return days === 1 ? "yesterday" : `${days} days ago`;
   }
 
-  // The badge on every row of the marker list, and the data the filter uses.
-  function refreshWatchBadges() {
-    const view = document.getElementById(TIMELINE_ID);
-    if (!view) return;
-    view.querySelectorAll(".marker-symbols-row").forEach((row) => {
-      const s = watchStats[row.dataset.markerId];
-      const plays = s ? s.plays : 0;
-      const last = s && s.last ? s.last : 0;
-      row.dataset.watchPlays = String(plays);
-      row.dataset.watchLast = String(last);
-      const badge = row.querySelector(".marker-symbols-watch");
-      if (!badge) return;
-      badge.textContent = plays ? `\u25B6 ${plays}\u00D7` : s && s.seconds ? `${Math.round(s.seconds)} s` : "not watched";
-      badge.style.opacity = plays ? "1" : "0.55";
-      badge.title = s
-        ? `Played ${plays} time${plays === 1 ? "" : "s"}, ${formatDuration(s.seconds)} watched in total` +
-          (last ? `, last ${ago(last)}` : "")
-        : "Not watched yet";
-    });
-    applyWatchFilter();
+  function defaultGlobalWatchFilter() {
+    return { plays: "any", last: "any", sort: "default", tag_id: "", page: 1 };
   }
 
-  function readWatchFilter() {
+  function readGlobalWatchFilter() {
     try {
-      return { plays: "any", last: "any", sort: "time", ...JSON.parse(localStorage.getItem(WATCH_FILTER_KEY) || "{}") };
+      return { ...defaultGlobalWatchFilter(), ...JSON.parse(localStorage.getItem(WATCH_FILTER_KEY) || "{}"), page: 1 };
     } catch (e) {
-      return { plays: "any", last: "any", sort: "time" };
+      return defaultGlobalWatchFilter();
     }
   }
 
-  function writeWatchFilter(filter) {
+  function writeGlobalWatchFilter(filter) {
     try {
-      localStorage.setItem(WATCH_FILTER_KEY, JSON.stringify(filter));
-    } catch (e) {
-      // Not remembered this time — nothing else depends on it.
-    }
+      localStorage.setItem(WATCH_FILTER_KEY, JSON.stringify({
+        plays: filter.plays, last: filter.last, sort: filter.sort, tag_id: filter.tag_id,
+      }));
+    } catch (e) { /* ignore storage errors */ }
   }
 
-  function watchRowVisible(row, filter) {
-    const plays = Number(row.dataset.watchPlays || 0);
-    const last = Number(row.dataset.watchLast || 0);
-    if (filter.plays === "never" && plays > 0) return false;
-    if (/^\d+$/.test(filter.plays) && plays < Number(filter.plays)) return false;
-    const age = last ? (Date.now() / 1000 - last) / 86400 : Infinity;
-    if (filter.last === "old") return last > 0 && age > 30;
-    if (/^\d+$/.test(filter.last)) return age <= Number(filter.last);
-    return true;
+  function isGlobalWatchFilterActive(f) {
+    return f.plays !== "any" || f.last !== "any" || f.sort !== "default" || !!f.tag_id;
   }
 
-  function applyWatchFilter() {
-    const view = document.getElementById(TIMELINE_ID);
-    if (!view) return;
-    const filter = readWatchFilter();
-    const rows = Array.from(view.querySelectorAll(".marker-symbols-list > .marker-symbols-row"));
-    let shown = 0;
-    rows.forEach((row) => {
-      const visible = watchRowVisible(row, filter);
-      row.style.display = visible ? "flex" : "none";
-      if (visible) shown++;
+  let globalWatchState = readGlobalWatchFilter();
+  let globalWatchSummaryDays = 0;
+  let globalWatchSummaryOpen = false;
+  let globalWatchKnownTags = [];
+
+  function setStashNativeListHidden(container, hide) {
+    if (!container) return;
+    const ourEl = document.getElementById(GLOBAL_WATCH_ID);
+    if (!ourEl) return;
+    Array.from(container.children).forEach((child) => {
+      if (child === ourEl) return;
+      if (child.classList && (child.classList.contains("filtered-list-toolbar") || child.querySelector(".filtered-list-toolbar"))) return;
+      if (hide) {
+        if (!child.dataset.msGlobalHidden) {
+          child.dataset.msGlobalOrigDisplay = child.style.display || "";
+          child.dataset.msGlobalHidden = "1";
+          child.style.display = "none";
+        }
+      } else if (child.dataset.msGlobalHidden) {
+        child.style.display = child.dataset.msGlobalOrigDisplay || "";
+        delete child.dataset.msGlobalHidden;
+        delete child.dataset.msGlobalOrigDisplay;
+      }
     });
-    const heading = view.querySelector(".marker-symbols-heading");
-    if (heading) {
-      const total = Number(heading.dataset.total || rows.length);
-      heading.textContent = shown === total
-        ? `${total} marker${total === 1 ? "" : "s"}`
-        : `${shown} of ${total} markers`;
-    }
-    // Sorting moves the rows; not while an edit form sits under one of them.
-    if (movedForm) return;
-    const list = view.querySelector(".marker-symbols-list");
-    const num = (row, key) => Number(row.dataset[key] || 0);
-    const order = {
-      time: (a, b) => num(a, "markerIndex") - num(b, "markerIndex"),
-      most: (a, b) => num(b, "watchPlays") - num(a, "watchPlays") || num(a, "markerIndex") - num(b, "markerIndex"),
-      least: (a, b) => num(a, "watchPlays") - num(b, "watchPlays") || num(a, "markerIndex") - num(b, "markerIndex"),
-      recent: (a, b) => num(b, "watchLast") - num(a, "watchLast") || num(a, "markerIndex") - num(b, "markerIndex"),
-      oldest: (a, b) => (num(a, "watchLast") || Infinity) - (num(b, "watchLast") || Infinity) || num(a, "markerIndex") - num(b, "markerIndex"),
-    }[filter.sort] || null;
-    if (!list || !order) return;
-    const sorted = rows.slice().sort(order);
-    if (sorted.some((row, i) => row !== rows[i])) sorted.forEach((row) => list.appendChild(row));
   }
 
-  function buildWatchControls() {
-    const wrap = document.createElement("div");
-    wrap.style.cssText = "display:flex;flex-wrap:wrap;align-items:center;gap:6px;";
-    const filter = readWatchFilter();
-    const select = (key, label, options) => {
-      const el = document.createElement("select");
-      el.className = "form-control form-control-sm";
-      el.style.cssText = "width:auto;height:auto;padding:1px 4px;";
-      el.title = label;
-      options.forEach(([value, text]) => {
-        const o = document.createElement("option");
-        o.value = value;
-        o.textContent = text;
-        el.appendChild(o);
-      });
-      el.value = filter[key];
-      el.addEventListener("change", () => {
-        const next = readWatchFilter();
-        next[key] = el.value;
-        writeWatchFilter(next);
-        applyWatchFilter();
-      });
-      wrap.appendChild(el);
-      return el;
-    };
-    select("plays", "Filter by how often a marker was played", [
-      ["any", "Plays: any"], ["never", "Never played"], ["1", "Played 1+"], ["3", "Played 3+"],
-      ["5", "Played 5+"], ["10", "Played 10+"],
-    ]);
-    select("last", "Filter by when a marker was last played", [
-      ["any", "Last played: any"], ["1", "Today"], ["7", "Last 7 days"], ["30", "Last 30 days"],
-      ["old", "Older than 30 days"],
-    ]);
-    select("sort", "Sort the markers", [
-      ["time", "Sort: time"], ["most", "Most played"], ["least", "Least played"],
-      ["recent", "Recently played"], ["oldest", "Played longest ago"],
-    ]);
-    const stats = document.createElement("button");
-    stats.type = "button";
-    stats.className = "btn btn-secondary btn-sm";
-    stats.textContent = "Stats";
-    stats.title = "Which primary tags were played most and least, over the whole library";
-    stats.addEventListener("click", () => toggleWatchSummary());
-    wrap.appendChild(stats);
-    return wrap;
-  }
-
-  let watchSummaryDays = 0;
-
-  function toggleWatchSummary() {
-    const box = document.querySelector(`#${TIMELINE_ID} .marker-symbols-watch-stats`);
-    if (!box) return;
-    if (box.style.display !== "none") {
-      box.style.display = "none";
-      return;
-    }
-    box.style.display = "";
-    loadWatchSummary(box);
-  }
-
-  function loadWatchSummary(box) {
-    box.textContent = "Loading\u2026";
-    watchOp({ mode: "watch_summary", days: String(watchSummaryDays) })
-      .then((summary) => renderWatchSummary(box, summary))
-      .catch((err) => {
-        box.textContent = `Couldn't load the statistics: ${err.message || err}`;
-      });
-  }
-
-  function renderWatchSummary(box, summary) {
+  function renderGlobalWatchSummary(box, summary) {
     box.textContent = "";
     const bar = document.createElement("div");
-    bar.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:8px;";
+    bar.style.cssText = "display:flex;align-items:center;gap:8px;margin-bottom:8px;flex-wrap:wrap;";
     const title = document.createElement("strong");
     title.textContent = "Plays per primary tag";
     bar.appendChild(title);
     const period = document.createElement("select");
     period.className = "form-control form-control-sm";
-    period.style.cssText = "width:auto;height:auto;padding:1px 4px;";
+    period.style.cssText = "width:auto;height:auto;padding:2px 6px;";
     [["0", "All time"], ["30", "Last 30 days"], ["7", "Last 7 days"]].forEach(([value, text]) => {
       const o = document.createElement("option");
       o.value = value;
       o.textContent = text;
       period.appendChild(o);
     });
-    period.value = String(watchSummaryDays);
+    period.value = String(globalWatchSummaryDays);
     period.addEventListener("change", () => {
-      watchSummaryDays = Number(period.value);
-      loadWatchSummary(box);
+      globalWatchSummaryDays = Number(period.value);
+      loadGlobalWatchSummary(box);
     });
     bar.appendChild(period);
+    const hint = document.createElement("span");
+    hint.style.cssText = "font-size:0.8em;opacity:0.65;margin-left:auto;";
+    hint.textContent = "Click any tag to filter markers below";
+    bar.appendChild(hint);
     box.appendChild(bar);
 
     const items = (summary && summary.items) || [];
     const max = Math.max(1, ...items.map((i) => i.plays));
     const list = document.createElement("div");
-    list.style.cssText = "max-height:320px;overflow-y:auto;display:flex;flex-direction:column;gap:3px;";
+    list.style.cssText = "max-height:340px;overflow-y:auto;display:flex;flex-direction:column;gap:4px;";
     items.forEach((item) => {
       const row = document.createElement("div");
-      row.style.cssText = "display:flex;align-items:center;gap:8px;font-size:0.85em;";
-      row.style.opacity = item.plays ? "1" : "0.55";
+      row.style.cssText = "display:flex;align-items:center;gap:8px;font-size:0.85em;padding:2px 4px;border-radius:3px;cursor:pointer;";
+      row.style.opacity = item.plays ? "1" : "0.6";
+      if (globalWatchState.tag_id && globalWatchState.tag_id === String(item.tag_id)) {
+        row.style.background = "rgba(245,166,35,0.2)";
+      }
+      row.addEventListener("click", () => {
+        globalWatchState.tag_id = globalWatchState.tag_id === String(item.tag_id) ? "" : String(item.tag_id);
+        if (globalWatchState.tag_id && globalWatchState.sort === "default") globalWatchState.sort = "most";
+        globalWatchState.page = 1;
+        writeGlobalWatchFilter(globalWatchState);
+        syncGlobalWatchControls();
+        refreshGlobalWatchResults();
+      });
       const name = document.createElement("span");
       name.textContent = item.name;
       name.title = item.name;
-      name.style.cssText = "width:180px;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+      name.style.cssText = "width:210px;flex:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
       const track = document.createElement("div");
-      track.style.cssText = "flex:1;min-width:40px;height:10px;background:rgba(255,255,255,0.08);border-radius:2px;";
+      track.style.cssText = "flex:1;min-width:60px;height:10px;background:rgba(255,255,255,0.08);border-radius:2px;";
       const fill = document.createElement("div");
       fill.style.cssText =
         `height:100%;width:${Math.round((item.plays / max) * 100)}%;border-radius:2px;background:${colorFor(item.name)};`;
       track.appendChild(fill);
       const text = document.createElement("span");
-      text.style.cssText = "flex:none;min-width:200px;text-align:right;";
+      text.style.cssText = "flex:none;min-width:230px;text-align:right;";
       text.textContent = `${item.plays}\u00D7 \u00B7 ${formatDuration(item.seconds)} \u00B7 ` +
         `${item.markers} marker${item.markers === 1 ? "" : "s"}` +
-        (item.never ? ` (${item.never} never) ` : " ") + (item.last ? `\u00B7 ${ago(item.last)}` : "");
+        (item.never ? ` (${item.never} never)` : "") + (item.last ? ` \u00B7 ${ago(item.last)}` : "");
       row.appendChild(name);
       row.appendChild(track);
       row.appendChild(text);
@@ -2175,6 +2052,354 @@
     });
     box.appendChild(list);
   }
+
+  function loadGlobalWatchSummary(box) {
+    box.textContent = "Loading statistics\u2026";
+    watchOp({ mode: "watch_summary", days: String(globalWatchSummaryDays) })
+      .then((summary) => renderGlobalWatchSummary(box, summary))
+      .catch((err) => {
+        box.textContent = `Couldn't load the statistics: ${err.message || err}`;
+      });
+  }
+
+  function populateGlobalTagSelect(sel, tags) {
+    if (!sel || !tags || !tags.length) return;
+    const prev = globalWatchState.tag_id || "";
+    sel.textContent = "";
+    const anyOpt = document.createElement("option");
+    anyOpt.value = "";
+    anyOpt.textContent = "Primary tag: any";
+    sel.appendChild(anyOpt);
+    tags.forEach((t) => {
+      const o = document.createElement("option");
+      o.value = String(t.id);
+      o.textContent = `${t.name} (${t.count})`;
+      sel.appendChild(o);
+    });
+    sel.value = prev;
+  }
+
+  function syncGlobalWatchControls() {
+    const root = document.getElementById(GLOBAL_WATCH_ID);
+    if (!root) return;
+    ["plays", "last", "sort", "tag_id"].forEach((k) => {
+      const el = root.querySelector(`[data-watch-control="${k}"]`);
+      if (el) el.value = globalWatchState[k];
+    });
+    const resetBtn = root.querySelector("[data-watch-reset]");
+    if (resetBtn) resetBtn.style.display = isGlobalWatchFilterActive(globalWatchState) ? "" : "none";
+  }
+
+  function renderGlobalWatchGrid(resultsEl, data) {
+    resultsEl.textContent = "";
+    const markers = (data && data.markers) || [];
+    const total = (data && data.total) || 0;
+    const page = (data && data.page) || 1;
+    const perPage = (data && data.per_page) || 40;
+    const pages = Math.max(1, Math.ceil(total / perPage));
+
+    if (data && data.tags && data.tags.length) {
+      globalWatchKnownTags = data.tags;
+      const root = document.getElementById(GLOBAL_WATCH_ID);
+      if (root) populateGlobalTagSelect(root.querySelector('[data-watch-control="tag_id"]'), data.tags);
+    }
+
+    const meta = document.createElement("div");
+    meta.style.cssText = "display:flex;align-items:center;gap:10px;margin:8px 0 10px 0;font-size:0.9em;";
+    const countEl = document.createElement("strong");
+    countEl.textContent = `${total} marker${total === 1 ? "" : "s"}`;
+    meta.appendChild(countEl);
+    if (pages > 1) {
+      const nav = document.createElement("div");
+      nav.style.cssText = "margin-left:auto;display:flex;align-items:center;gap:6px;";
+      const prevBtn = document.createElement("button");
+      prevBtn.type = "button";
+      prevBtn.className = "btn btn-secondary btn-sm";
+      prevBtn.textContent = "\u2190 Prev";
+      prevBtn.disabled = page <= 1;
+      prevBtn.addEventListener("click", () => {
+        globalWatchState.page = Math.max(1, page - 1);
+        refreshGlobalWatchResults();
+      });
+      const pageLbl = document.createElement("span");
+      pageLbl.textContent = `Page ${page} / ${pages}`;
+      const nextBtn = document.createElement("button");
+      nextBtn.type = "button";
+      nextBtn.className = "btn btn-secondary btn-sm";
+      nextBtn.textContent = "Next \u2192";
+      nextBtn.disabled = page >= pages;
+      nextBtn.addEventListener("click", () => {
+        globalWatchState.page = Math.min(pages, page + 1);
+        refreshGlobalWatchResults();
+      });
+      nav.appendChild(prevBtn);
+      nav.appendChild(pageLbl);
+      nav.appendChild(nextBtn);
+      meta.appendChild(nav);
+    }
+    resultsEl.appendChild(meta);
+
+    if (!markers.length) {
+      const empty = document.createElement("div");
+      empty.style.cssText = "padding:24px;text-align:center;opacity:0.7;";
+      empty.textContent = "No markers match this watch filter yet.";
+      resultsEl.appendChild(empty);
+      return;
+    }
+
+    const grid = document.createElement("div");
+    grid.style.cssText = "display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;";
+    markers.forEach((m) => {
+      const card = document.createElement("a");
+      const secInt = Math.floor(m.seconds || 0);
+      card.href = m.scene && m.scene.id ? `/scenes/${m.scene.id}?t=${secInt}` : "#";
+      card.style.cssText =
+        "display:flex;flex-direction:column;border-radius:6px;overflow:hidden;text-decoration:none;color:inherit;" +
+        `background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.1);border-top:3px solid ${colorFor(m.primary_tag && m.primary_tag.name)};`;
+
+      const thumbBox = document.createElement("div");
+      thumbBox.style.cssText = "position:relative;width:100%;aspect-ratio:16/9;background:#000;overflow:hidden;";
+      const img = document.createElement("img");
+      img.src = m.screenshot || "";
+      img.alt = "";
+      img.loading = "lazy";
+      img.style.cssText = "width:100%;height:100%;object-fit:cover;display:block;";
+      thumbBox.appendChild(img);
+      addPreviewOnHover(thumbBox, m);
+
+      const badge = document.createElement("span");
+      badge.className = "badge";
+      badge.style.cssText =
+        "position:absolute;top:6px;right:6px;background:rgba(0,0,0,0.78);color:#fff;font-size:0.8em;padding:3px 6px;";
+      badge.textContent = m.plays
+        ? `\u25B6 ${m.plays}\u00D7`
+        : m.seconds_watched ? `${Math.round(m.seconds_watched)} s` : "not watched";
+      badge.title = m.plays || m.seconds_watched
+        ? `Played ${m.plays} time${m.plays === 1 ? "" : "s"}, ${formatDuration(m.seconds_watched)} watched` +
+          (m.last ? `, last ${ago(m.last)}` : "")
+        : "Not watched yet";
+      thumbBox.appendChild(badge);
+
+      const ts = document.createElement("span");
+      ts.className = "badge";
+      ts.style.cssText = "position:absolute;bottom:6px;left:6px;background:rgba(0,0,0,0.75);color:#fff;font-size:0.78em;";
+      ts.textContent = formatDuration(m.seconds || 0);
+      thumbBox.appendChild(ts);
+      card.appendChild(thumbBox);
+
+      const info = document.createElement("div");
+      info.style.cssText = "padding:8px 10px;display:flex;flex-direction:column;gap:4px;";
+      const top = document.createElement("div");
+      top.style.cssText = "display:flex;align-items:center;gap:6px;";
+      if (m.primary_tag && hasCustomImage(m.primary_tag)) {
+        const ic = document.createElement("img");
+        ic.src = m.primary_tag.image_path;
+        ic.alt = "";
+        ic.style.cssText = "width:28px;height:28px;object-fit:contain;background:#fff;border-radius:3px;flex:none;";
+        top.appendChild(ic);
+      }
+      const titleEl = document.createElement("strong");
+      titleEl.style.cssText = "overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:0.92em;";
+      titleEl.textContent = (m.primary_tag && m.primary_tag.name) || m.title || "Marker";
+      top.appendChild(titleEl);
+      info.appendChild(top);
+
+      if (m.scene && m.scene.title) {
+        const sc = document.createElement("div");
+        sc.style.cssText = "font-size:0.8em;opacity:0.72;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;";
+        sc.textContent = m.scene.title;
+        info.appendChild(sc);
+      }
+
+      const sub = document.createElement("div");
+      sub.style.cssText = "font-size:0.78em;opacity:0.65;";
+      sub.textContent = m.last
+        ? `${formatDuration(m.seconds_watched)} watched \u00B7 ${ago(m.last)}`
+        : m.seconds_watched ? `${formatDuration(m.seconds_watched)} watched` : "Never played";
+      info.appendChild(sub);
+
+      card.appendChild(info);
+      grid.appendChild(card);
+    });
+    resultsEl.appendChild(grid);
+  }
+
+  function refreshGlobalWatchResults() {
+    const root = document.getElementById(GLOBAL_WATCH_ID);
+    if (!root) return;
+    const resultsEl = root.querySelector(".marker-symbols-global-results");
+    const container = root.parentElement;
+    if (!resultsEl) return;
+
+    const active = isGlobalWatchFilterActive(globalWatchState);
+    setStashNativeListHidden(container, active);
+    if (!active) {
+      resultsEl.style.display = "none";
+      resultsEl.textContent = "";
+      return;
+    }
+
+    resultsEl.style.display = "";
+    resultsEl.textContent = "Loading markers\u2026";
+    const sortArg = globalWatchState.sort === "default" ? "most" : globalWatchState.sort;
+    watchOp({
+      mode: "watch_markers",
+      plays: globalWatchState.plays,
+      last: globalWatchState.last,
+      sort: sortArg,
+      tag_id: globalWatchState.tag_id,
+      page: String(globalWatchState.page || 1),
+      per_page: "40",
+    })
+      .then((data) => renderGlobalWatchGrid(resultsEl, data))
+      .catch((err) => {
+        resultsEl.textContent = `Couldn't load watched markers: ${err.message || err}`;
+      });
+  }
+
+  function mountGlobalWatchBar() {
+    const existing = document.getElementById(GLOBAL_WATCH_ID);
+    if (!isGlobalMarkersPage()) {
+      if (existing) {
+        setStashNativeListHidden(existing.parentElement, false);
+        existing.remove();
+      }
+      return;
+    }
+    if (existing) return;
+
+    const toolbar = document.querySelector(".filtered-list-toolbar");
+    const container = (toolbar && toolbar.parentElement) || document.querySelector(".main");
+    if (!container) return;
+
+    const root = document.createElement("div");
+    root.id = GLOBAL_WATCH_ID;
+    root.style.cssText = "margin:8px 16px 12px 16px;";
+
+    const bar = document.createElement("div");
+    bar.style.cssText =
+      "display:flex;flex-wrap:wrap;align-items:center;gap:8px;padding:8px 10px;border-radius:6px;" +
+      "background:rgba(255,255,255,0.05);border:1px solid rgba(255,255,255,0.12);";
+
+    const label = document.createElement("strong");
+    label.style.cssText = "font-size:0.88em;margin-right:4px;";
+    label.textContent = "Watch filter:";
+    bar.appendChild(label);
+
+    const makeSelect = (key, title, options) => {
+      const sel = document.createElement("select");
+      sel.className = "form-control form-control-sm";
+      sel.dataset.watchControl = key;
+      sel.title = title;
+      sel.style.cssText = "width:auto;height:auto;padding:2px 6px;";
+      options.forEach(([val, txt]) => {
+        const o = document.createElement("option");
+        o.value = val;
+        o.textContent = txt;
+        sel.appendChild(o);
+      });
+      sel.value = globalWatchState[key];
+      sel.addEventListener("change", () => {
+        globalWatchState[key] = sel.value;
+        globalWatchState.page = 1;
+        writeGlobalWatchFilter(globalWatchState);
+        syncGlobalWatchControls();
+        refreshGlobalWatchResults();
+      });
+      bar.appendChild(sel);
+      return sel;
+    };
+
+    makeSelect("plays", "Filter by how often a marker was played", [
+      ["any", "Plays: any"], ["never", "Never played"], ["1", "Played 1+"], ["3", "Played 3+"],
+      ["5", "Played 5+"], ["10", "Played 10+"],
+    ]);
+    makeSelect("last", "Filter by when a marker was last played", [
+      ["any", "Last played: any"], ["1", "Today"], ["7", "Last 7 days"], ["30", "Last 30 days"],
+      ["old", "Older than 30 days"],
+    ]);
+    const tagSel = makeSelect("tag_id", "Filter by primary tag", [["", "Primary tag: any"]]);
+    if (globalWatchKnownTags.length) populateGlobalTagSelect(tagSel, globalWatchKnownTags);
+    makeSelect("sort", "Sort watched markers", [
+      ["default", "Sort: Stash default"], ["most", "Most played"], ["least", "Least played"],
+      ["recent", "Recently played"], ["oldest", "Played longest ago"], ["newest", "Newest marker"],
+    ]);
+
+    const resetBtn = document.createElement("button");
+    resetBtn.type = "button";
+    resetBtn.className = "btn btn-link btn-sm";
+    resetBtn.dataset.watchReset = "1";
+    resetBtn.textContent = "Reset";
+    resetBtn.style.display = isGlobalWatchFilterActive(globalWatchState) ? "" : "none";
+    resetBtn.addEventListener("click", () => {
+      globalWatchState = defaultGlobalWatchFilter();
+      writeGlobalWatchFilter(globalWatchState);
+      syncGlobalWatchControls();
+      refreshGlobalWatchResults();
+    });
+    bar.appendChild(resetBtn);
+
+    const statsBtn = document.createElement("button");
+    statsBtn.type = "button";
+    statsBtn.className = "btn btn-secondary btn-sm";
+    statsBtn.style.marginLeft = "auto";
+    statsBtn.textContent = "Stats";
+    statsBtn.title = "Most-watched and least-watched primary tags across the whole library";
+    bar.appendChild(statsBtn);
+
+    const statsBox = document.createElement("div");
+    statsBox.className = "marker-symbols-watch-stats";
+    statsBox.style.cssText =
+      "display:none;margin-top:8px;padding:10px;border-radius:6px;background:rgba(255,255,255,0.04);border:1px solid rgba(255,255,255,0.1);";
+
+    statsBtn.addEventListener("click", () => {
+      globalWatchSummaryOpen = !globalWatchSummaryOpen;
+      statsBox.style.display = globalWatchSummaryOpen ? "" : "none";
+      if (globalWatchSummaryOpen) loadGlobalWatchSummary(statsBox);
+    });
+
+    const resultsEl = document.createElement("div");
+    resultsEl.className = "marker-symbols-global-results";
+    resultsEl.style.display = "none";
+
+    root.appendChild(bar);
+    root.appendChild(statsBox);
+    root.appendChild(resultsEl);
+
+    if (toolbar && toolbar.parentElement === container) toolbar.after(root);
+    else container.insertBefore(root, container.firstChild);
+
+    // Preload primary tags list for the tag dropdown.
+    if (!globalWatchKnownTags.length) {
+      watchOp({ mode: "watch_summary", days: "0" })
+        .then((summary) => {
+          const tags = ((summary && summary.items) || []).map((i) => ({ id: i.tag_id, name: i.name, count: i.markers }));
+          if (tags.length) {
+            globalWatchKnownTags = tags;
+            populateGlobalTagSelect(tagSel, tags);
+          }
+        })
+        .catch(() => {});
+    }
+
+    if (globalWatchSummaryOpen) {
+      statsBox.style.display = "";
+      loadGlobalWatchSummary(statsBox);
+    }
+    if (isGlobalWatchFilterActive(globalWatchState)) {
+      refreshGlobalWatchResults();
+    }
+  }
+
+  let globalWatchCheckPending = false;
+  new MutationObserver(() => {
+    if (globalWatchCheckPending) return;
+    globalWatchCheckPending = true;
+    setTimeout(() => {
+      globalWatchCheckPending = false;
+      try { mountGlobalWatchBar(); } catch (e) { /* never throw into Stash */ }
+    }, 200);
+  }).observe(document.body, { childList: true, subtree: true });
 
   // -- the list follows playback ------------------------------------------------
   //
@@ -2237,7 +2462,6 @@
     timelineMarkers = prepareTimeline(markers);
     ensureStyleSheet();
     timelineSceneId = currentSceneId();
-    loadWatchStats(timelineSceneId);
     const video = findVideoEl();
     if (video) ensureTimelineTracking(video);
     renderTimeline();

@@ -193,11 +193,10 @@ cancel or delete, before Stash handles that click.
 
 While a scene plays, the plugin counts the seconds of the marker that is playing (the one that started last, if several overlap). A marker counts as *played* once per visit after a minute of it — or half of it, if it is shorter than two minutes. The numbers are sent to the plugin's Python side every half minute and when you leave the page, and kept in one file in Stash's generated folder (`marker-improvements/watch.json`), so they survive plugin updates.
 
-In the marker list (Markers tab):
+On Stash's global **Markers** page (`/scenes/markers`), a **Watch filter** bar appears right below the toolbar (keeping each scene's own Markers tab uncluttered):
 
-- every row has a badge — `▶ 3×` (hover for the time watched and when it was last played), or "not watched";
-- **Plays** filters by how often a marker was played (never, 1+, 3+, 5+, 10+), **Last played** by when (today, 7 days, 30 days, older than 30 days), and **Sort** orders the list by time, most or least played, recently played or played longest ago. The choice is remembered in this browser;
-- **Stats** sums everything up per primary tag over the whole library, with bars for the plays, the time watched, the number of markers (and how many were never played) and when it was last played — for all time, the last 30 days or the last 7 days.
+- **Plays** filters by how often a marker was played (never, 1+, 3+, 5+, 10+), **Last played** by when (today, 7 days, 30 days, older than 30 days), **Primary tag** by primary tag, and **Sort** orders markers by most or least played, recently played, played longest ago, or newest marker. When any watch filter or sort is active, matching markers are shown in a paginated grid with `▶ N×` badges, hover previews, and direct timestamp links.
+- **Stats** sums everything up per primary tag over the whole library, with bars for plays, time watched, number of markers (and how many were never played), and when it was last played — for all time, the last 30 days, or the last 7 days. Clicking any tag row filters the markers below to that tag.
 
 The setting *Don't count which markers are played* switches the counting off; the numbers so far stay.
 

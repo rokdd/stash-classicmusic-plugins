@@ -14,6 +14,8 @@ Runs through Stash's runPluginOperation:
   - watch_stats:   args "scene_id" — the saved numbers of that scene's markers
   - watch_summary: args "days" (0 = all time) — per primary tag: markers, plays,
                    seconds watched, last watched, and how many markers were never played
+  - watch_markers: args "plays", "last", "sort", "tag_id", "page", "per_page" —
+                   filtered and sorted markers across the whole library
 Standard library only.
 """
 
@@ -161,6 +163,98 @@ def summary(path, gql, days=0, today=None):
     return {"days": int(days or 0), "items": items}
 
 
+def list_markers(path, gql, args, now=None):
+    """Filter and sort markers across the whole library by watch statistics."""
+    now = float(now if now is not None else time.time())
+    plays_f = str(args.get("plays") or "any")
+    last_f = str(args.get("last") or "any")
+    sort_f = str(args.get("sort") or "most")
+    tag_f = str(args.get("tag_id") or "").strip()
+    page = max(1, int(args.get("page") or 1))
+    per_page = min(200, max(1, int(args.get("per_page") or 40)))
+
+    raw = gql("""
+    query {
+      findSceneMarkers(filter: { per_page: -1 }) {
+        scene_markers {
+          id title seconds end_seconds screenshot preview stream
+          scene { id title }
+          primary_tag { id name image_path }
+          tags { id name }
+        }
+      }
+    }
+    """)["findSceneMarkers"]["scene_markers"]
+
+    data = load(path)
+    tag_counts = {}
+    matched = []
+    for m in raw:
+        pt = m.get("primary_tag") or {}
+        pt_id = str(pt.get("id") or "")
+        pt_name = pt.get("name") or "(none)"
+        if pt_id:
+            tc = tag_counts.setdefault(pt_id, {"id": pt_id, "name": pt_name, "count": 0})
+            tc["count"] += 1
+
+        if tag_f and pt_id != tag_f:
+            continue
+
+        e = data.get(str(m["id"])) or {}
+        plays = int(e.get("plays") or 0)
+        secs = float(e.get("seconds") or 0)
+        last = e.get("last")
+
+        if plays_f == "never" and plays > 0:
+            continue
+        elif plays_f.isdigit() and plays < int(plays_f):
+            continue
+
+        age = (now - float(last)) / 86400.0 if last else float("inf")
+        if last_f == "old" and not (last and age > 30):
+            continue
+        elif last_f.isdigit() and age > float(last_f):
+            continue
+
+        matched.append({
+            "id": str(m["id"]),
+            "title": m.get("title") or "",
+            "seconds": m.get("seconds") or 0,
+            "end_seconds": m.get("end_seconds"),
+            "screenshot": m.get("screenshot") or "",
+            "preview": m.get("preview") or "",
+            "stream": m.get("stream") or "",
+            "scene": m.get("scene") or {},
+            "primary_tag": pt,
+            "tags": m.get("tags") or [],
+            "plays": plays,
+            "seconds_watched": secs,
+            "last": last,
+        })
+
+    if sort_f == "least":
+        matched.sort(key=lambda x: (x["plays"], x["seconds_watched"], -int(x["id"])))
+    elif sort_f == "recent":
+        matched.sort(key=lambda x: (-(x["last"] or 0), -x["plays"], -int(x["id"])))
+    elif sort_f == "oldest":
+        matched.sort(key=lambda x: (x["last"] if x["last"] else float("inf"), x["plays"], int(x["id"])))
+    elif sort_f == "newest":
+        matched.sort(key=lambda x: -int(x["id"]))
+    else:  # most
+        matched.sort(key=lambda x: (-x["plays"], -x["seconds_watched"], -(x["last"] or 0), -int(x["id"])))
+
+    total = len(matched)
+    start = (page - 1) * per_page
+    tags_sorted = sorted(tag_counts.values(), key=lambda t: t["name"].lower())
+    return {
+        "total": total,
+        "page": page,
+        "per_page": per_page,
+        "tags": tags_sorted,
+        "markers": matched[start:start + per_page],
+    }
+
+
 def main():
     raw = sys.stdin.read()
     plugin_input = json.loads(raw) if raw.strip() else {}
@@ -175,6 +269,8 @@ def main():
             output = stats(path, gql, args.get("scene_id"))
         elif mode == "watch_summary":
             output = summary(path, gql, int(args.get("days") or 0))
+        elif mode == "watch_markers":
+            output = list_markers(path, gql, args)
         else:
             raise ValueError("Unknown mode %r" % (mode,))
         print(json.dumps({"output": output}))
