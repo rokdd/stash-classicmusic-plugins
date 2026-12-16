@@ -14,8 +14,8 @@ Runs through Stash's runPluginOperation:
   - watch_stats:   args "scene_id" — the saved numbers of that scene's markers
   - watch_summary: args "days" (0 = all time) — per primary tag: markers, plays,
                    seconds watched, last watched, and how many markers were never played
-  - watch_markers: args "plays", "last", "sort", "tag_id", "page", "per_page" —
-                   filtered and sorted markers across the whole library
+  - watch_all:     compact map {marker id: {"p": plays, "s": seconds, "l": last}}
+                   used to filter and sort Stash's own FindSceneMarkers results
 Standard library only.
 """
 
@@ -255,6 +255,21 @@ def list_markers(path, gql, args, now=None):
     }
 
 
+def all_stats(path):
+    """Compact {marker id: {"p": plays, "s": seconds, "l": last}} for all watched markers."""
+    data = load(path)
+    out = {}
+    for mid, e in data.items():
+        if not isinstance(e, dict):
+            continue
+        p = int(e.get("plays") or 0)
+        s = float(e.get("seconds") or 0)
+        l = e.get("last")
+        if p or s or l:
+            out[str(mid)] = {"p": p, "s": s, "l": l}
+    return out
+
+
 def main():
     raw = sys.stdin.read()
     plugin_input = json.loads(raw) if raw.strip() else {}
@@ -271,6 +286,8 @@ def main():
             output = summary(path, gql, int(args.get("days") or 0))
         elif mode == "watch_markers":
             output = list_markers(path, gql, args)
+        elif mode == "watch_all":
+            output = all_stats(path)
         else:
             raise ValueError("Unknown mode %r" % (mode,))
         print(json.dumps({"output": output}))
