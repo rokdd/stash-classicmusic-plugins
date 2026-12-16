@@ -46,6 +46,26 @@ selector to `TOOLBAR_SELECTORS` near the top of `h265-ui.js`.
 If starting a task fails, a message box says why (the full error is in
 the browser console).
 
+## Player playback menu (`↻`)
+
+On scene pages, a single compact **Playback menu (`↻`)** is placed on the left
+side of Video.js's control bar (right after the time display, so it stays
+visible and never gets clipped on the right edge, including in fullscreen).
+Clicking it opens a popup with:
+
+- **Repeat scene (`ON` / `OFF`)** — repeats the entire scene from start to end
+  (remembered per browser in `localStorage` and intercepts `ended` so Stash
+  doesn't auto-advance to the next scene while repeat is on).
+- **Speed (`0.25×` – `2×`)** — one-click playback rate pills (Video.js's own
+  speed button on the bar is hidden to keep the bar uncluttered).
+- **Auto-start / Resume** — Stash's native auto-start toggle moved into the
+  popup.
+- **A-B Loop** — Stash's native A-B loop controls moved into the popup (shown
+  when A-B loop controls are enabled in Stash).
+
+The `↻` icon highlights in amber whenever Repeat Scene, A-B Loop, or a non-1×
+speed is active.
+
 ## Converting a single scene from its page
 
 Choose **Convert to H265…** from the scene's ⋮ menu. A dialog opens
