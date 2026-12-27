@@ -92,9 +92,10 @@
       try {
         const data = await gql(
           "mutation($plugin_id: ID!, $args: Map) { runPluginOperation(plugin_id: $plugin_id, args: $args) }",
-          { plugin_id: PLUGIN_ID, args: { mode: "torrent_check", folder } }
+          { plugin_id: PLUGIN_ID, args: { mode: "torrent_check", folder, automatic } }
         );
-        setResult(data.runPluginOperation);
+        const found = data.runPluginOperation;
+        setResult(found && found.no_folder ? null : found);
       } catch (err) {
         const message = err.message || String(err);
         if (!(automatic && /No torrent folder given/.test(message))) setError(message);

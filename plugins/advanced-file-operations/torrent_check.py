@@ -228,6 +228,10 @@ def run(gql, args, settings):
     given = (args.get("folder") or settings.get("torrentFolder") or "").strip()
     folders = [f.strip() for f in given.split(";") if f.strip()]
     if not folders:
+        # The check that runs by itself on opening the tab: no folder set up is
+        # a normal state then, not an error for the Stash log.
+        if args.get("automatic"):
+            return {"no_folder": True}
         raise ValueError("No torrent folder given — enter one, or set a default in the plugin's settings.")
     missing = [f for f in folders if not os.path.isdir(f)]
     if missing:
